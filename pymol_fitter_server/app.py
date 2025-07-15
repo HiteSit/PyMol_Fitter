@@ -227,12 +227,12 @@ async def gnina_docking(request: DockingRequest):
                 output_dir=docking_output_dir,
             )
 
-            # --- 4. Encode and Return Results ---
-            encoded_docked_files = [_encode_file(p) for p in docked_files]
+            # --- 4. Read SDF Content and Return Results ---
+            docked_ligands_content = [file_path.read_text() for file_path in docked_files]
             
             return {
                 "message": "Docking completed successfully.",
-                "docked_ligands_b64": encoded_docked_files,
+                "docked_ligands_sdf": docked_ligands_content,
             }
 
         except Exception as e:
