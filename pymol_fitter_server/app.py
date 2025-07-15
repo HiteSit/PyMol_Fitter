@@ -47,12 +47,15 @@ class ProteinPrepRequest(BaseModel):
 
 class LigandPrepRequest(BaseModel):
     ligand_sdf_b64: str = Field(..., description="Base64 encoded ligand SDF file.")
-    protonation_method: Literal["scrubber", "chemaxon"] = Field(
+    protonation_method: Literal["scrubber", "cdp", "oe"] = Field(
         "scrubber", description="Method for protonation."
     )
     enumerate_stereo: bool = Field(True, description="Enumerate stereoisomers.")
     get_tautomer: bool = Field(True, description="Generate tautomers.")
     generate_3d: bool = Field(True, description="Generate 3D coordinates.")
+    protonation_reference: Optional[List] = Field(
+        None, description="List of enforcing SMARTS"
+    )
 
 class DockingRequest(BaseModel):
     protein_b64: str = Field(..., description="Base64 encoded protein PDB file.")
@@ -120,6 +123,7 @@ async def prepare_ligand(request: LigandPrepRequest):
     """
     Prepares a ligand from an SDF file.
     """
+    smarts_dict = {}
     try:
         preparator = LigandPreparator(
             protonation_method=request.protonation_method,
