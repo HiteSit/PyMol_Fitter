@@ -52,9 +52,13 @@ class LigandPrepRequest(BaseModel):
     )
     enumerate_stereo: bool = Field(True, description="Enumerate stereoisomers.")
     get_tautomer: bool = Field(True, description="Generate tautomers.")
+    tautomer_score_threshold: Optional[float] = Field(
+        None,
+        description="Score threshold for tautomer selection. If None, only the best is returned. If a value, all tautomers within that score difference from the best are returned."
+    )
     generate_3d: bool = Field(True, description="Generate 3D coordinates.")
-    protonation_reference: Optional[List] = Field(
-        None, description="List of enforcing SMARTS"
+    protonation_reference_smarts: Optional[List[str]] = Field(
+        None, description="A list of reference SMARTS/SMILES strings for validating protonation states."
     )
 
 class DockingRequest(BaseModel):
@@ -66,6 +70,20 @@ class DockingRequest(BaseModel):
     protein_preparator: Literal["PDBFixer", "Protoss", "Meeko"] = Field(
         "PDBFixer", description="The protein preparation tool to use."
     )
+    # Ligand preparation parameters
+    protonation_method: Literal["scrubber", "cdp", "oe"] = Field(
+        "scrubber", description="Method for protonation."
+    )
+    enumerate_stereo: bool = Field(True, description="Enumerate stereoisomers.")
+    get_tautomer: bool = Field(True, description="Generate tautomers.")
+    tautomer_score_threshold: Optional[float] = Field(
+        None,
+        description="Score threshold for tautomer selection."
+    )
+    protonation_reference_smarts: Optional[List[str]] = Field(
+        None, description="A list of reference SMARTS/SMILES strings for validating protonation states."
+    )
+    # Docking parameters
     n_confs: int = Field(10, description="Number of conformations to generate per ligand.")
     n_cpus: int = Field(4, description="Number of CPU cores to use for docking.")
     mode: Literal["gnina_gpu", "smina_like"] = Field(
@@ -78,6 +96,7 @@ class DockingRequest(BaseModel):
 async def prepare_protein(request: ProteinPrepRequest):
     """
     Prepares a protein structure using the specified method.
+    Returns a consistent schema including the raw text content of the prepared protein.
     """
     preparator_pipelines = {
         "PDBFixer": ProteinPreparation_PDBFixer(),
@@ -91,31 +110,58 @@ async def prepare_protein(request: ProteinPrepRequest):
     with tempfile.TemporaryDirectory() as temp_dir:
         temp_path = Path(temp_dir)
         protein_path = _decode_and_save(request.protein_b64, ".pdb", temp_path)
-        output_protein_path = temp_path / "protein_prepared.pdb"
+        
+        prepared_protein_content = None
+        box_pdb = None
+        box_txt = None
 
         try:
             if request.preparator == "Meeko":
-                if not request.crystal_ligand_b64:
-                    raise HTTPException(
-                        status_code=400, detail="Crystal ligand is required for Meeko."
-                    )
-                crystal_path = _decode_and_save(
-                    request.crystal_ligand_b64, ".sdf", temp_path
-                )
-                preparator(protein_path, output_protein_path, crystal_path)
-            else:
+                output_meeko_base = temp_path / "protein_prepared"
+                crystal_path = _decode_and_save(request.crystal_ligand_b64, ".sdf", temp_path) if request.crystal_ligand_b64 else None
+                
+                meeko_result = preparator(protein_path, output_meeko_base, crystal_path)
+
+                pdbqt_path = None
+                if isinstance(meeko_result, dict):
+                    pdbqt_path = Path(meeko_result.get("pdbqt_path")) if meeko_result.get("pdbqt_path") else None
+                    box_pdb = meeko_result.get("box_pdb")
+                    box_txt = meeko_result.get("box_txt")
+                elif isinstance(meeko_result, Path):
+                    pdbqt_path = meeko_result
+
+                if not pdbqt_path or not pdbqt_path.exists():
+                    raise HTTPException(status_code=500, detail="Meeko preparation failed, no PDBQT file generated.")
+
+                prepared_protein_content = pdbqt_path.read_text()
+
+                if box_pdb is None:
+                    box_pdb_path = pdbqt_path.with_suffix('.box.pdb')
+                    if box_pdb_path.exists():
+                        box_pdb = box_pdb_path.read_text()
+                if box_txt is None:
+                    box_txt_path = pdbqt_path.with_suffix('.box.txt')
+                    if box_txt_path.exists():
+                        box_txt = box_txt_path.read_text()
+
+            else:  # PDBFixer or Protoss
+                output_protein_path = temp_path / "protein_prepared.pdb"
                 preparator(protein_path, output_protein_path)
+                if not output_protein_path.exists() or output_protein_path.stat().st_size == 0:
+                    raise HTTPException(
+                        status_code=500, detail=f"{request.preparator} preparation failed, output file is empty."
+                    )
+                prepared_protein_content = output_protein_path.read_text()
 
-            if not output_protein_path.exists() or output_protein_path.stat().st_size == 0:
-                raise HTTPException(
-                    status_code=500, detail="Protein preparation failed, output file is empty."
-                )
-
-            prepared_protein_b64 = _encode_file(output_protein_path)
-            return {"prepared_protein_b64": prepared_protein_b64}
+            return {
+                "prepared_protein_content": prepared_protein_content,
+                "box_pdb": box_pdb,
+                "box_txt": box_txt,
+            }
 
         except Exception as e:
-            raise HTTPException(status_code=500, detail=f"An error occurred: {e}")
+            import traceback
+            raise HTTPException(status_code=500, detail=f"An error occurred during {request.preparator} preparation: {e}\n{traceback.format_exc()}")
 
 
 @app.post("/prepare_ligand", tags=["Preparation"])
@@ -123,13 +169,17 @@ async def prepare_ligand(request: LigandPrepRequest):
     """
     Prepares a ligand from an SDF file.
     """
-    smarts_dict = {}
     try:
+        # Convert the list of SMARTS to the dictionary format required by the preparator
+        ref_dict = {f"ref_{i}": smarts for i, smarts in enumerate(request.protonation_reference_smarts)} if request.protonation_reference_smarts else None
+
         preparator = LigandPreparator(
             protonation_method=request.protonation_method,
             enumerate_stereo=request.enumerate_stereo,
             get_tautomer=request.get_tautomer,
+            tautomer_score_threshold=request.tautomer_score_threshold,
             generate_3d=request.generate_3d,
+            protonation_reference=ref_dict
         )
         with tempfile.TemporaryDirectory() as temp_dir:
             temp_path = Path(temp_dir)
@@ -144,8 +194,8 @@ async def prepare_ligand(request: LigandPrepRequest):
             output_sdf_path = temp_path / "ligands_prepared.sdf"
             dm.to_sdf(prepared_mols, output_sdf_path)
             
-            prepared_ligand_b64 = _encode_file(output_sdf_path)
-            return {"prepared_ligand_b64": prepared_ligand_b64}
+            prepared_ligand_content = output_sdf_path.read_text()
+            return {"prepared_ligand_content": prepared_ligand_content}
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"An error occurred: {e}")
@@ -181,7 +231,15 @@ async def gnina_docking(request: DockingRequest):
 
             # --- 2. Prepare Ligand ---
             ligand_path = _decode_and_save(request.ligand_sdf_b64, ".sdf", temp_path)
-            ligand_preparator = LigandPreparator(generate_3d=True) # Use default settings for pipeline
+            ref_dict = {f"ref_{i}": smarts for i, smarts in enumerate(request.protonation_reference_smarts)} if request.protonation_reference_smarts else None
+            ligand_preparator = LigandPreparator(
+                protonation_method=request.protonation_method,
+                enumerate_stereo=request.enumerate_stereo,
+                get_tautomer=request.get_tautomer,
+                tautomer_score_threshold=request.tautomer_score_threshold,
+                generate_3d=True, # Always generate 3D for docking
+                protonation_reference=ref_dict
+            )
             prepared_mols = ligand_preparator.prepare_from_sdf(ligand_path)
 
             if not prepared_mols:
