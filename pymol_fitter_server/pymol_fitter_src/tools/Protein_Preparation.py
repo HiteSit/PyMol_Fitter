@@ -319,7 +319,7 @@ class ProteinPreparation_Meeko:
                         "mk_prepare_receptor.py",
                         "-i", str(temp_protein),
                         "-o", str(output_pdb.with_suffix('')),  # Remove suffix to use as base name
-                        "-p", "-v",
+                        "-p", "-v", "-g",
                         "--box_center",
                         str(center_x), str(center_y), str(center_z),
                         "--box_size",
@@ -338,12 +338,14 @@ class ProteinPreparation_Meeko:
                 pdbqt_path = output_pdb.with_suffix('.pdbqt')
                 box_pdb_path = output_pdb.with_suffix('.box.pdb')
                 box_txt_path = output_pdb.with_suffix('.box.txt')
+                gpf_path = output_pdb.with_suffix('.gpf')
                 
                 # Create a dictionary with file paths and contents
                 result_dict = {
                     "pdbqt_path": str(pdbqt_path) if pdbqt_path.exists() else None,
                     "box_pdb": box_pdb_path.read_text() if box_pdb_path.exists() else None,
-                    "box_txt": box_txt_path.read_text() if box_txt_path.exists() else None
+                    "box_txt": box_txt_path.read_text() if box_txt_path.exists() else None,
+                    "gpf_path": gpf_path if gpf_path.exists() else None,
                 }
                 
                 # Delete the box files after reading their contents
