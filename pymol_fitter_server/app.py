@@ -14,7 +14,7 @@ from .pymol_fitter_src.tools.Protein_Preparation import (
     ProteinPreparation_Meeko,
 )
 from .pymol_fitter_src.tools.Ligand_Preparation import LigandPreparator
-from .pymol_fitter_src.Gnina_Pipeline import Gnina_Docking
+from .pymol_fitter_src.Docking_Pipelines import Gnina_Docking
 
 app = FastAPI(
     title="PyMol Fitter API",
