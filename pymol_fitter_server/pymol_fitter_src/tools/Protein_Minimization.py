@@ -1,6 +1,7 @@
 from sys import stdout
 import numpy as np
 import io
+import concurrent.futures
 import copy
 import cloudpickle
 from tempfile import NamedTemporaryFile
@@ -36,6 +37,7 @@ from openmm import (
     Platform, LangevinIntegrator, MonteCarloBarostat,
     CustomExternalForce, State, System, Context
 )
+from rdkit.Chem import rdFMCS
 
 # OpenMM Units
 from openmm import unit
@@ -45,11 +47,106 @@ from openmm.unit import Quantity
 from openff.toolkit import Molecule
 from openmmforcefields.generators import SystemGenerator
 
-# Local
-from HyperDocking.analysis.clustering import calc_rmsd_mcs_with_timeout
-
 # Type for OpenMM unit quantities
 UnitQuantity = Quantity
+
+
+def calc_rmsd_mcs_with_timeout(mol, ref, chirality=True, timeout=30):
+    """
+    Calculate RMSD between molecules with a timeout mechanism.
+
+    This function computes the Root Mean Square Deviation (RMSD) between two molecules
+    using either substructure matching or Maximum Common Substructure (MCS) approach.
+    The calculation is wrapped in a timeout mechanism to prevent infinite loops.
+
+    Parameters:
+    -----------
+    mol : rdkit.Chem.Mol
+        The molecule to compare against the reference
+    ref : rdkit.Chem.Mol
+        The reference molecule
+    chirality : bool, optional
+        Whether to consider chirality in the comparison (default: True)
+    timeout : int, optional
+        Maximum time in seconds to wait for the calculation (default: 30)
+
+    Returns:
+    --------
+    float or None
+        The calculated RMSD value rounded to 3 decimal places, or None if:
+        - The calculation times out
+        - An error occurs during calculation
+        - No valid MCS is found between the molecules
+    """
+
+    def worker():
+        def get_coord(mol, indices=None):
+            if indices is None:
+                indices = tuple(range(mol.GetNumAtoms()))
+            output = []
+            conformer = mol.GetConformer()
+            for atom_id in indices:
+                pos = conformer.GetAtomPosition(atom_id)
+                output.append((pos.x, pos.y, pos.z))
+            return tuple(output)
+
+        def rmsd_calc(r_coord, m_coord):
+            s = 0
+            for r, m in zip(r_coord, m_coord):
+                s += (r[0] - m[0]) ** 2 + (r[1] - m[1]) ** 2 + (r[2] - m[2]) ** 2
+            s = (s / len(r_coord)) ** 0.5
+            return s
+
+        try:
+            match_indices = mol.GetSubstructMatches(ref, uniquify=False, useChirality=chirality, maxMatches=10000)
+            min_rmsd = float('inf')
+            if not match_indices:
+                mcs = rdFMCS.FindMCS([mol, ref], threshold=1.0,
+                                     ringMatchesRingOnly=False, completeRingsOnly=False,
+                                     matchChiralTag=chirality)
+                if not mcs:
+                    return None
+                patt = Chem.MolFromSmarts(mcs.smartsString)
+                refMatch = ref.GetSubstructMatches(patt, uniquify=False)
+                molMatch = mol.GetSubstructMatches(patt, uniquify=False)
+
+                for ids_ref in refMatch:
+                    ref_coord = get_coord(ref, ids_ref)
+                    for ids_mol in molMatch:
+                        mol_coord = get_coord(mol, ids_mol)
+                        s = rmsd_calc(ref_coord, mol_coord)
+                        if s < min_rmsd:
+                            min_rmsd = s
+                    del ref_coord  # Free memory
+                del patt, refMatch, molMatch  # Free memory
+            else:
+                ref_coord = get_coord(ref)
+                for ids in match_indices:
+                    mol_coord = get_coord(mol, ids)
+                    s = rmsd_calc(ref_coord, mol_coord)
+                    if s < min_rmsd:
+                        min_rmsd = s
+                del ref_coord  # Free memory
+
+            return round(min_rmsd, 3)
+        except Exception as e:
+            try:
+                smiles1 = Chem.MolToSmiles(mol)
+                smiles2 = Chem.MolToSmiles(ref)
+            except:
+                pass
+            return None
+
+    # Create a thread pool executor for this specific calculation
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(worker)
+        try:
+            return future.result(timeout=timeout)
+        except concurrent.futures.TimeoutError:
+            mol_name = getattr(mol, "_Name", "unknown")
+            ref_name = getattr(ref, "_Name", "unknown")
+            print(f"RMSD calculation timed out after {timeout}s for {mol_name} vs {ref_name}")
+            return None
 
 
 def minimize_complex(prot_path: Union[str, Path], lig_mol: Chem.rdchem.Mol) -> Dict[str, Union[str, float]]:

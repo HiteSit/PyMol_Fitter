@@ -14,6 +14,7 @@ from .pymol_fitter_src.tools.Protein_Preparation import (
     ProteinPreparation_Meeko,
 )
 from .pymol_fitter_src.tools.Ligand_Preparation import LigandPreparator
+from .pymol_fitter_src.tools.Protein_Minimization import minimize_complex
 from .pymol_fitter_src.Docking_Pipelines import Gnina_Docking
 
 app = FastAPI(
@@ -73,6 +74,10 @@ class DockingRequest(BaseModel):
     mode: Literal["gnina_gpu", "smina_like"] = Field(
         "gnina_gpu", description="Docking mode."
     )
+
+class MinimizationRequest(BaseModel):
+    protein_content: str = Field(..., description="Raw PDB content of the protein structure.")
+    ligand_sdf_content: str = Field(..., description="Raw SDF content of a single ligand.")
 
 # --- API Endpoints ---
 
@@ -237,6 +242,44 @@ async def gnina_docking(request: DockingRequest):
 
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"An error occurred during docking pipeline: {e}")
+
+@app.post("/minimize_complex", tags=["Minimization"])
+async def minimize_complex_endpoint(request: MinimizationRequest):
+    """
+    Minimize a protein-ligand complex using OpenMM.
+    Takes protein PDB content and ligand SDF content as strings.
+    """
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        
+        try:
+            # Save protein content to temporary file
+            protein_path = temp_path / "protein.pdb"
+            protein_path.write_text(request.protein_content)
+            
+            # Parse ligand from SDF content using datamol
+            ligand_path = temp_path / "ligand.sdf"
+            ligand_path.write_text(request.ligand_sdf_content)
+            
+            ligand_mols = dm.read_sdf(str(ligand_path), sanitize=True)
+            if not ligand_mols:
+                raise HTTPException(status_code=400, detail="Could not parse ligand from SDF content.")
+            
+            # Take the first molecule if multiple are provided
+            ligand_mol = ligand_mols[0]
+            
+            # Call the minimize_complex function
+            result = minimize_complex(protein_path, ligand_mol)
+            
+            return {
+                "pdb_before": result["PDB_BEFORE"],
+                "pdb_after": result["PDB_AFTER"], 
+                "delta_energy": result["delta_energy"]
+            }
+            
+        except Exception as e:
+            import traceback
+            raise HTTPException(status_code=500, detail=f"An error occurred during minimization: {e}\n{traceback.format_exc()}")
 
 @app.get("/", include_in_schema=False)
 async def root():
