@@ -1,6 +1,7 @@
 # Python
 __pycache__/
 *.cursor/
+*.claude/
 *.py[cod]
 *$py.class
 *.so

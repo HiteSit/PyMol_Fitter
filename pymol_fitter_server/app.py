@@ -62,26 +62,10 @@ class LigandPrepRequest(BaseModel):
     )
 
 class DockingRequest(BaseModel):
-    protein_b64: str = Field(..., description="Base64 encoded protein PDB file.")
-    ligand_sdf_b64: str = Field(..., description="Base64 encoded ligand SDF file.")
+    prepared_protein_content: str = Field(..., description="The raw string content of the prepared protein file (PDB or PDBQT format).")
+    prepared_ligand_content: str = Field(..., description="The raw string content of the prepared ligand file (SDF format).")
     crystal_ligand_b64: str = Field(
         ..., description="Base64 encoded crystal ligand SDF file for defining the binding box."
-    )
-    protein_preparator: Literal["PDBFixer", "Protoss", "Meeko"] = Field(
-        "PDBFixer", description="The protein preparation tool to use."
-    )
-    # Ligand preparation parameters
-    protonation_method: Literal["scrubber", "cdp", "oe"] = Field(
-        "scrubber", description="Method for protonation."
-    )
-    enumerate_stereo: bool = Field(True, description="Enumerate stereoisomers.")
-    get_tautomer: bool = Field(True, description="Generate tautomers.")
-    tautomer_score_threshold: Optional[float] = Field(
-        None,
-        description="Score threshold for tautomer selection."
-    )
-    protonation_reference_smarts: Optional[List[str]] = Field(
-        None, description="A list of reference SMARTS/SMILES strings for validating protonation states."
     )
     # Docking parameters
     n_confs: int = Field(10, description="Number of conformations to generate per ligand.")
@@ -204,46 +188,29 @@ async def prepare_ligand(request: LigandPrepRequest):
 @app.post("/gnina_docking", tags=["Docking"])
 async def gnina_docking(request: DockingRequest):
     """
-    Runs the full Gnina docking pipeline: protein prep, ligand prep, and docking.
+    Runs the Gnina docking pipeline on an already-prepared protein and ligand.
     """
     with tempfile.TemporaryDirectory() as temp_dir:
         temp_path = Path(temp_dir)
         
         try:
-            # --- 1. Prepare Protein ---
-            protein_path = _decode_and_save(request.protein_b64, ".pdb", temp_path)
+            # --- 1. Save inputs from request to temporary files ---
+
+            # The protein content can be PDB or PDBQT, save with a generic name and let Gnina handle it.
+            prepared_protein_path = temp_path / "protein.pdbqt"
+            prepared_protein_path.write_text(request.prepared_protein_content)
+
+            # Save prepared ligands
+            prepared_ligand_path = temp_path / "ligands.sdf"
+            prepared_ligand_path.write_text(request.prepared_ligand_content)
+
+            # Decode and save the crystal ligand needed for the autobox
             crystal_ligand_path = _decode_and_save(request.crystal_ligand_b64, ".sdf", temp_path)
-            prepared_protein_path = temp_path / "protein_prepared.pdb"
-            
-            protein_preparator = {
-                "PDBFixer": ProteinPreparation_PDBFixer(),
-                "Protoss": ProteinPreparation_Protoss(),
-                "Meeko": ProteinPreparation_Meeko(),
-            }.get(request.protein_preparator)
 
-            if request.protein_preparator == "Meeko":
-                protein_preparator(protein_path, prepared_protein_path, crystal_ligand_path)
-            else:
-                protein_preparator(protein_path, prepared_protein_path)
-
-            if not prepared_protein_path.exists() or prepared_protein_path.stat().st_size == 0:
-                raise HTTPException(status_code=500, detail="Internal protein preparation failed.")
-
-            # --- 2. Prepare Ligand ---
-            ligand_path = _decode_and_save(request.ligand_sdf_b64, ".sdf", temp_path)
-            ref_dict = {f"ref_{i}": smarts for i, smarts in enumerate(request.protonation_reference_smarts)} if request.protonation_reference_smarts else None
-            ligand_preparator = LigandPreparator(
-                protonation_method=request.protonation_method,
-                enumerate_stereo=request.enumerate_stereo,
-                get_tautomer=request.get_tautomer,
-                tautomer_score_threshold=request.tautomer_score_threshold,
-                generate_3d=True, # Always generate 3D for docking
-                protonation_reference=ref_dict
-            )
-            prepared_mols = ligand_preparator.prepare_from_sdf(ligand_path)
-
+            # --- 2. Parse Ligand molecules from SDF file ---
+            prepared_mols = dm.read_sdf(str(prepared_ligand_path), sanitize=True)
             if not prepared_mols:
-                raise HTTPException(status_code=500, detail="Internal ligand preparation failed.")
+                raise HTTPException(status_code=400, detail="Could not parse any molecules from the prepared_ligand_content.")
 
             # --- 3. Run Docking ---
             docker = Gnina_Docking(
