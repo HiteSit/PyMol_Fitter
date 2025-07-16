@@ -1,9 +1,13 @@
 import os
 import subprocess
+import shutil
+import json
 from pathlib import Path
 from typing import List, Tuple, Optional, Dict, Union, Literal
 
+import pandas as pd
 from rdkit import Chem
+from rdkit.Chem import PandasTools
 import datamol as dm
 import mols2grid
 
@@ -118,3 +122,276 @@ class Gnina_Docking:
             mol.SetProp("_Name", new_name)
             writer.write(mol)
         writer.close()
+
+
+class AutodockGPU_Docking:
+    """
+    AutodockGPU docking class for GPU-accelerated molecular docking using AutodockGPU
+    """
+
+    def __init__(self, n_runs: int = 100, rmstol: float = 1.2):
+        """
+        Initialize AutodockGPU docking
+
+        Args:
+            n_runs: Number of docking runs to perform
+            rmstol: RMSD tolerance for clustering
+        """
+        self.n_runs = n_runs
+        self.rmstol = rmstol
+        
+        # Environment variables for AutodockGPU binaries (easily commentable for testing)
+        os.environ["HYPERDOCK_AUTODOCK_GPU_BIN"] = "/home/hitesit/Software/AutoDock_Commons/adgpu-v1.6_linux_x64_cuda12_128wi"
+        os.environ["HYPERDOCK_AUTOGRID_BIN"] = "/home/hitesit/Software/AutoDock_Commons/AutoGrid/Linux/autogrid4"
+        os.environ["HYPERDOCK_AD4_PARAMETERS"] = "/home/hitesit/Software/AutoDock_Commons/AutoGrid/ad4_shared/AD4.1_bound.dat"
+
+    def __call__(self,
+                 molecules: List[Chem.Mol],
+                 meeko_output: Dict,
+                 output_dir: Path) -> List[Path]:
+        """
+        Dock RDKit molecules using AutodockGPU
+
+        Args:
+            molecules: List of RDKit molecule objects
+            meeko_output: Dictionary containing gpf_path and pdbqt_path from protein preparation
+            output_dir: Directory to save docked results
+
+        Returns:
+            List of paths to final docked SDF files
+        """
+        # Create directory structure
+        output_dir.mkdir(exist_ok=True)
+        autodock_workdir = output_dir / "autodock_gpu_results"
+        autodock_workdir.mkdir(exist_ok=True)
+        adgpu_output_dir = output_dir / "adgpu_output"
+        adgpu_output_dir.mkdir(exist_ok=True)
+        
+        # Step 1: Generate grids
+        grid_files = self._generate_grids(meeko_output, output_dir)
+        
+        # Step 2: Process each ligand
+        final_results = []
+        
+        for i, mol in enumerate(molecules):
+            if mol is None:
+                continue
+                
+            mol_name = mol.GetProp("_Name") if mol.HasProp("_Name") else f"mol_{i}"
+            result_path = self._process_single_ligand(
+                mol, mol_name, autodock_workdir, adgpu_output_dir, grid_files
+            )
+            
+            if result_path:
+                final_results.append(result_path)
+        
+        return final_results
+
+    def _generate_grids(self, meeko_output: Dict, output_dir: Path) -> Dict:
+        """
+        Generate AutoGrid4 grid files for docking
+
+        Args:
+            meeko_output: Dictionary containing gpf_path and pdbqt_path from protein preparation
+            output_dir: Directory to save grid files
+
+        Returns:
+            Dictionary containing grid file paths and information
+        """
+        # Get the GPF file path from meeko output
+        gpf_file = Path(meeko_output["gpf_path"])
+        
+        # Get AD4 parameters path
+        ad4_params_path = os.environ.get("HYPERDOCK_AD4_PARAMETERS")
+        if not ad4_params_path:
+            raise ValueError("HYPERDOCK_AD4_PARAMETERS environment variable not set")
+        
+        # Read original GPF content
+        with open(gpf_file, 'r') as f:
+            original_content = f.read()
+        
+        # Write AD4 parameters path at the beginning, followed by original content
+        with open(gpf_file, 'w') as f:
+            f.write(f"parameter_file {ad4_params_path}\n")
+            f.write(original_content)
+        
+        # Run autogrid4 to generate grid files
+        autogrid_bin = os.environ.get("HYPERDOCK_AUTOGRID_BIN", "autogrid4")
+        cmd = [autogrid_bin, "-p", gpf_file.name]
+        
+        result = subprocess.run(cmd, capture_output=True, text=True, cwd=output_dir)
+        
+        if result.returncode != 0:
+            raise RuntimeError(f"autogrid4 failed with return code {result.returncode}: {result.stderr}")
+        
+        # Check that the main grid file was created
+        maps_fld_file = output_dir / f"{gpf_file.stem}.maps.fld"
+        if not maps_fld_file.exists():
+            raise RuntimeError(f"Grid generation failed: {maps_fld_file} not found")
+        
+        # Get all grid files (.map files)
+        map_files = list(output_dir.glob("*.map"))
+        rigid_pdbqt = Path(meeko_output["pdbqt_path"])
+        
+        return {
+            "maps_fld_file": maps_fld_file,
+            "map_files": map_files,
+            "rigid_pdbqt": rigid_pdbqt,
+            "gpf_file": gpf_file
+        }
+
+    def _process_single_ligand(self, mol: Chem.Mol, mol_name: str, 
+                             autodock_workdir: Path, adgpu_output_dir: Path, 
+                             grid_files: Dict) -> Optional[Path]:
+        """
+        Process a single ligand through the complete AutodockGPU pipeline
+
+        Args:
+            mol: RDKit molecule object
+            mol_name: Name of the molecule
+            autodock_workdir: Working directory for autodock_gpu_results
+            adgpu_output_dir: Directory for final output files
+            grid_files: Dictionary containing grid file paths
+
+        Returns:
+            Path to final SDF file or None if processing failed
+        """
+        # Create individual ligand directory
+        ligand_workdir = autodock_workdir / mol_name
+        ligand_workdir.mkdir(exist_ok=True)
+        
+        # Copy grid files to ligand directory
+        ligand_maps_fld = ligand_workdir / grid_files["maps_fld_file"].name
+        ligand_rigid_pdbqt = ligand_workdir / grid_files["rigid_pdbqt"].name
+        
+        shutil.copy2(grid_files["maps_fld_file"], ligand_maps_fld)
+        shutil.copy2(grid_files["rigid_pdbqt"], ligand_rigid_pdbqt)
+        
+        # Copy all grid map files (.map files)
+        for map_file in grid_files["map_files"]:
+            shutil.copy2(map_file, ligand_workdir / map_file.name)
+        
+        # Create ligand SDF for this individual molecule
+        ligand_sdf = ligand_workdir / f"{mol_name}.sdf"
+        writer = Chem.SDWriter(str(ligand_sdf))
+        writer.write(mol)
+        writer.close()
+        
+        # Step 1: Prepare ligand PDBQT
+        ligand_pdbqt = ligand_workdir / "ligand.pdbqt"
+        
+        cmd = [
+            "mk_prepare_ligand.py",
+            "-i", str(ligand_sdf.resolve()),
+            "-o", str(ligand_pdbqt.resolve()),
+        ]
+        
+        result = subprocess.run(cmd, capture_output=True, text=True, cwd=ligand_workdir)
+        
+        if result.returncode != 0:
+            print(f"ERROR: mk_prepare_ligand failed for {mol_name}: {result.stderr}")
+            return None
+        
+        # Step 2: Run AutoDock GPU
+        dlg_file = ligand_workdir / "ligand.dlg"
+        adgpu_bin = os.environ.get("HYPERDOCK_AUTODOCK_GPU_BIN")
+        
+        if not adgpu_bin:
+            raise ValueError("HYPERDOCK_AUTODOCK_GPU_BIN environment variable not set")
+        
+        cmd = [
+            adgpu_bin,
+            "--lfile", ligand_pdbqt.name,
+            "--ffile", ligand_maps_fld.name,
+            "--resnam", dlg_file.stem,
+            "--rmstol", str(self.rmstol),
+            "--nrun", str(self.n_runs)
+        ]
+        
+        result = subprocess.run(cmd, capture_output=True, text=True, cwd=ligand_workdir)
+        
+        if result.returncode != 0:
+            print(f"ERROR: AutoDock GPU failed for {mol_name}: {result.stderr}")
+            return None
+        
+        # Step 3: Convert DLG results to SDF
+        output_sdf = ligand_workdir / f"{dlg_file.stem}_results.sdf"
+        
+        cmd = [
+            "mk_export.py", 
+            str(dlg_file.resolve()), 
+            "-s", str(output_sdf.resolve()), 
+            "-k"
+        ]
+        
+        result = subprocess.run(cmd, capture_output=True, text=True, cwd=ligand_workdir, env=os.environ.copy())
+        
+        if result.returncode != 0:
+            print(f"ERROR: mk_export.py failed for {mol_name}: {result.stderr}")
+            return None
+        
+        # Step 4: Process results and create final output
+        if output_sdf.exists() and output_sdf.stat().st_size > 0:
+            supplier = Chem.SDMolSupplier(str(output_sdf))
+            ligand_results = []
+            
+            for pose_i, pose_mol in enumerate(supplier):
+                if pose_mol is None:
+                    continue
+                
+                pose_name = f"{mol_name}_AutodockGPU-P{pose_i+1}"
+                pose_mol.SetProp("_Name", pose_name)
+                
+                # Extract meeko properties if available
+                try:
+                    meeko_dict = json.loads(pose_mol.GetProp("meeko"))
+                except:
+                    meeko_dict = {}
+                
+                result_entry = {
+                    "LIGAND_ENTRY": pose_name,
+                    "Molecule": pose_mol,
+                    "Pose_Number": pose_i + 1
+                }
+                result_entry.update(meeko_dict)
+                
+                ligand_results.append(result_entry)
+            
+            if ligand_results:
+                # Create DataFrame and save to final output directory
+                ligand_df = pd.DataFrame(ligand_results)
+                final_sdf = adgpu_output_dir / f"{mol_name}_AutodockGPU.sdf"
+                PandasTools.WriteSDF(ligand_df, str(final_sdf),
+                                   idName="LIGAND_ENTRY", molColName="Molecule",
+                                   properties=list(ligand_df.columns))
+                
+                return final_sdf
+            else:
+                print(f"WARNING: No poses generated for {mol_name}")
+                return None
+        else:
+            print(f"WARNING: No SDF output generated for {mol_name}")
+            return None
+
+    def _add_pose_numbers(self, sdf_file: Path, mol_name: str):
+        """Add pose numbers to docked molecules"""
+        supplier = Chem.SDMolSupplier(str(sdf_file))
+        molecules = list(supplier)
+
+        writer = Chem.SDWriter(str(sdf_file))
+        for i, mol in enumerate(molecules):
+            if mol is None:
+                continue
+            new_name = f"{mol_name}_AutodockGPU-P{i + 1}"
+            mol.SetProp("_Name", new_name)
+            writer.write(mol)
+        writer.close()
+
+    def _cleanup_temp_files(self, file_paths: List[Path]):
+        """Clean up temporary files"""
+        for file_path in file_paths:
+            if file_path.exists():
+                try:
+                    file_path.unlink()
+                except Exception as e:
+                    print(f"Warning: Could not delete {file_path}: {e}")
