@@ -44,8 +44,8 @@ zipper.py
 # Docker temp directories
 docker/data/*
 !docker/data/.gitkeep
-examples/output
-examples/api_output
+#examples/output
+#examples/api_output
 
 # Temporary directories
 tmp/

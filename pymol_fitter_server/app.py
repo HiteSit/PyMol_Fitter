@@ -3,7 +3,7 @@ from pydantic import BaseModel, Field
 import base64
 import tempfile
 from pathlib import Path
-from typing import List, Optional, Literal
+from typing import List, Optional, Literal, Dict, Any
 from rdkit import Chem
 import datamol as dm
 
@@ -15,7 +15,7 @@ from .pymol_fitter_src.tools.Protein_Preparation import (
 )
 from .pymol_fitter_src.tools.Ligand_Preparation import LigandPreparator
 from .pymol_fitter_src.tools.Protein_Minimization import minimize_complex
-from .pymol_fitter_src.Docking_Pipelines import Gnina_Docking
+from .pymol_fitter_src.Docking_Pipelines import Gnina_Docking, AutodockGPU_Docking
 
 app = FastAPI(
     title="PyMol Fitter API",
@@ -79,6 +79,25 @@ class MinimizationRequest(BaseModel):
     protein_content: str = Field(..., description="Raw PDB content of the protein structure.")
     ligand_sdf_content: str = Field(..., description="Raw SDF content of a single ligand.")
 
+class DockingRequest_AutodockGPU(BaseModel):
+    meeko_protein_content: str = Field(..., description="PDBQT content from Meeko preparation")
+    meeko_gpf_content: str = Field(..., description="GPF content from Meeko preparation")
+    prepared_ligand_content: str = Field(..., description="SDF content of prepared ligands")
+    
+    # Optional auxiliary files from Meeko preparation
+    boron_silicon_content: Optional[str] = Field(
+        None, description="Content of boron-silicon-atom_par.dat file if it exists"
+    )
+    
+    # Core AutodockGPU parameters
+    n_runs: int = Field(100, description="Number of docking runs")
+    rmstol: float = Field(1.2, description="RMSD tolerance for clustering")
+    
+    # Flexible parameter system
+    additional_params: Optional[Dict[str, Any]] = Field(
+        None, description="Additional AutodockGPU parameters (e.g., {'devnum': 1, 'autostop': 0})"
+    )
+
 # --- API Endpoints ---
 
 @app.post("/prepare_protein", tags=["Preparation"])
@@ -103,6 +122,8 @@ async def prepare_protein(request: ProteinPrepRequest):
         prepared_protein_content = None
         box_pdb = None
         box_txt = None
+        gpf_content = None
+        boron_silicon_content = None
 
         try:
             if request.preparator == "Meeko":
@@ -132,6 +153,17 @@ async def prepare_protein(request: ProteinPrepRequest):
                     box_txt_path = pdbqt_path.with_suffix('.box.txt')
                     if box_txt_path.exists():
                         box_txt = box_txt_path.read_text()
+                
+                # Read GPF content for AutodockGPU
+                gpf_path = pdbqt_path.with_suffix('.gpf')
+                if gpf_path.exists():
+                    gpf_content = gpf_path.read_text()
+                
+                # Read boron-silicon-atom_par.dat content if it exists
+                boron_silicon_content = None
+                boron_silicon_path = gpf_path.parent / "boron-silicon-atom_par.dat"
+                if boron_silicon_path.exists():
+                    boron_silicon_content = boron_silicon_path.read_text()
 
             else:  # PDBFixer or Protoss
                 output_protein_path = temp_path / "protein_prepared.pdb"
@@ -146,6 +178,8 @@ async def prepare_protein(request: ProteinPrepRequest):
                 "prepared_protein_content": prepared_protein_content,
                 "box_pdb": box_pdb,
                 "box_txt": box_txt,
+                "gpf_content": gpf_content,
+                "boron_silicon_content": boron_silicon_content,
             }
 
         except Exception as e:
@@ -213,7 +247,7 @@ async def gnina_docking(request: DockingRequest_Gnina):
             crystal_ligand_path = _decode_and_save(request.crystal_ligand_b64, ".sdf", temp_path)
 
             # --- 2. Parse Ligand molecules from SDF file ---
-            prepared_mols = dm.read_sdf(str(prepared_ligand_path), sanitize=True)
+            prepared_mols = dm.read_sdf(str(prepared_ligand_path), sanitize=True, remove_hs=False)
             if not prepared_mols:
                 raise HTTPException(status_code=400, detail="Could not parse any molecules from the prepared_ligand_content.")
 
@@ -242,6 +276,87 @@ async def gnina_docking(request: DockingRequest_Gnina):
 
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"An error occurred during docking pipeline: {e}")
+
+@app.post("/autodock_gpu_docking", tags=["Docking"])
+async def autodock_gpu_docking(request: DockingRequest_AutodockGPU):
+    """
+    Runs AutodockGPU docking on Meeko-prepared protein and ligands.
+    Requires protein to be prepared with Meeko (including GPF content).
+    """
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        
+        try:
+            # --- 1. Save Meeko outputs to recreate meeko_output dict ---
+            pdbqt_path = temp_path / "protein.pdbqt"
+            gpf_path = temp_path / "protein.gpf"
+            
+            pdbqt_path.write_text(request.meeko_protein_content)
+            gpf_path.write_text(request.meeko_gpf_content)
+            
+            # Recreate boron-silicon-atom_par.dat file if provided
+            if request.boron_silicon_content:
+                boron_silicon_path = temp_path / "boron-silicon-atom_par.dat"
+                boron_silicon_path.write_text(request.boron_silicon_content)
+            
+            # --- 2. Save prepared ligands and parse molecules ---
+            ligand_path = temp_path / "ligands.sdf"
+            ligand_path.write_text(request.prepared_ligand_content)
+            
+            prepared_mols = dm.read_sdf(str(ligand_path), sanitize=True, remove_hs=False)
+            if not prepared_mols:
+                raise HTTPException(status_code=400, detail="Could not parse any molecules from the prepared_ligand_content.")
+            
+            # --- 3. Create AutodockGPU instance with flexible parameters ---
+            docker_kwargs = request.additional_params or {}
+            docker = AutodockGPU_Docking(
+                n_runs=request.n_runs,
+                rmstol=request.rmstol,
+                **docker_kwargs
+            )
+            
+            # --- 4. Run AutodockGPU docking ---
+            docking_output_dir = temp_path / "docking_results"
+            docking_output_dir.mkdir(exist_ok=True)
+            
+            # Copy GPF and auxiliary files to docking output directory for grid generation
+            docking_gpf_path = docking_output_dir / "protein.gpf"
+            docking_pdbqt_path = docking_output_dir / "protein.pdbqt"
+            
+            # Fix GPF content to use correct filenames (replace protein_meeko with protein)
+            fixed_gpf_content = request.meeko_gpf_content.replace("protein_meeko", "protein")
+            fixed_gpf_content = fixed_gpf_content.replace("protein_prepared", "protein")
+            
+            docking_gpf_path.write_text(fixed_gpf_content)
+            docking_pdbqt_path.write_text(request.meeko_protein_content)
+            
+            if request.boron_silicon_content:
+                boron_silicon_docking_path = docking_output_dir / "boron-silicon-atom_par.dat"
+                boron_silicon_docking_path.write_text(request.boron_silicon_content)
+            
+            # Update meeko_output to use docking directory paths
+            meeko_output = {
+                "gpf_path": str(docking_gpf_path),
+                "pdbqt_path": str(docking_pdbqt_path)
+            }
+            
+            docked_files = docker(
+                molecules=prepared_mols,
+                meeko_output=meeko_output,
+                output_dir=docking_output_dir
+            )
+            
+            # --- 5. Read SDF content and return results ---
+            docked_ligands_content = [file_path.read_text() for file_path in docked_files]
+            
+            return {
+                "message": "AutodockGPU docking completed successfully.",
+                "docked_ligands_sdf": docked_ligands_content,
+            }
+            
+        except Exception as e:
+            import traceback
+            raise HTTPException(status_code=500, detail=f"An error occurred during AutodockGPU docking: {e}\n{traceback.format_exc()}")
 
 @app.post("/minimize_complex", tags=["Minimization"])
 async def minimize_complex_endpoint(request: MinimizationRequest):
