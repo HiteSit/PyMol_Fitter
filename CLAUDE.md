@@ -98,17 +98,17 @@ Some tests require the Docker container to be running. Start it before running D
    - Main files: `__init__.py` (GUI), `client.py` (API client)
 
 2. **Server Code** - `pymol_fitter_server/`
-   - Flask API (`app.py`) with three main endpoints:
+   - **FastAPI** (`app.py`) with modular endpoints:
      - `/health` - Health check
-     - `/dock` - Molecular docking operations
-     - `/minimize` - Molecular dynamics minimization
-     - `/virtual_screen` - Virtual screening with multiple ligands
+     - `/prepare_protein` - Protein preparation (PDBFixer, Protoss, Meeko)
+     - `/prepare_ligand` - Ligand preparation with multiple protonation methods
+     - `/gnina_docking` - Modular docking with Gnina/Smina
+     - `/minimize_complex` - OpenMM-based protein-ligand minimization
    - Core computation modules in `pymol_fitter_src/`:
-     - `Docking_Engine.py` - Main docking workflow using Smina
-     - `Protein_Preparation.py` - Protein preprocessing
-     - `Protein_Minimization.py` - OpenMM-based minimization
-     - `CDPK_Utils.py` - Chemical structure utilities
-     - `VS_Class.py` - Virtual screening functionality
+     - `Docking_Pipelines.py` - Modern docking workflows (Gnina/Smina)
+     - `tools/Protein_Preparation.py` - Multi-method protein preparation
+     - `tools/Ligand_Preparation.py` - Unified ligand preparation system
+     - `tools/Protein_Minimization.py` - OpenMM-based minimization
 
 3. **Docker Configuration** - `docker/`
    - `Dockerfile.cpu` and `Dockerfile.gpu` - Environment setup
@@ -117,7 +117,13 @@ Some tests require the Docker container to be running. Start it before running D
 
 ### Key Workflows
 
-**Docking Workflow:**
+**Modern Modular Workflow:**
+1. Protein preparation via `/prepare_protein` (PDBFixer, Protoss, or Meeko)
+2. Ligand preparation via `/prepare_ligand` (CDPKit, OpenEye, or Scrubber protonation)
+3. Docking via `/gnina_docking` (GPU or CPU mode)
+4. Optional minimization via `/minimize_complex` (OpenMM with AMBER/GAFF2)
+
+**Legacy Workflow:**
 1. Protein preparation (Protoss/PDBFixer fallback)
 2. Ligand preparation (SMILES→3D or SDF standardization)
 3. Binding site detection from crystal reference
@@ -139,7 +145,8 @@ For proper docking functionality:
 
 ## Key Dependencies and Force Fields
 
-- **Smina** - Docking algorithm (AutoDock Vina fork)
+### Core Scientific Stack
+- **Smina/Gnina** - Docking algorithms (AutoDock Vina fork with CNN scoring)
 - **OpenMM** - Molecular dynamics minimization
   - AMBER ff14SB for proteins
   - GAFF2 for small molecules
@@ -148,7 +155,22 @@ For proper docking functionality:
 - **RDKit** - Chemical informatics
 - **Protoss/PDBFixer** - Protein preparation
 
+### Additional Dependencies
+- **FastAPI** - Modern web framework (replacing Flask)
+- **BioPython/Biotite** - Protein structure I/O
+- **DataMol** - RDKit utilities
+- **OpenFF-toolkit** - Open Force Field support
+- **AmberTools** - AMBER force field suite
+
 ## Development Notes
+
+### Modern Architecture Changes (2025)
+The codebase has been refactored from monolithic Flask to modular FastAPI:
+- **Modular endpoints** for each processing step
+- **Multiple preparation methods** with automatic fallback
+- **Enhanced error handling** with detailed stack traces
+- **Timeout protection** for long-running calculations
+- **Notebook workflows** for direct library usage
 
 ### Import Path Issues
 Server modules use relative imports (`from pymol_fitter_src.X import Y`). If experiencing import errors during development:
@@ -174,6 +196,11 @@ All client-server communication uses base64-encoded files in JSON payloads. The 
 
 ### Scientific Validation
 The system includes pose validation using PoseBusters to assess docking quality and identify potential issues with generated poses.
+
+### Notebooks and Direct Usage
+- `Notebook_API.ipynb` - Demonstrates the new modular API workflow
+- `Notebook_Linear.ipynb` - Shows direct library usage for high-throughput processing
+- `AutodockGPU_NoCov_Prototype.ipynb` - Advanced GPU-accelerated docking
 
 ## Contacts Visualization Plugin
 
