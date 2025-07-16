@@ -62,7 +62,7 @@ class LigandPrepRequest(BaseModel):
         None, description="A list of reference SMARTS/SMILES strings for validating protonation states."
     )
 
-class DockingRequest(BaseModel):
+class DockingRequest_Gnina(BaseModel):
     prepared_protein_content: str = Field(..., description="The raw string content of the prepared protein file (PDB or PDBQT format).")
     prepared_ligand_content: str = Field(..., description="The raw string content of the prepared ligand file (SDF format).")
     crystal_ligand_b64: str = Field(
@@ -191,7 +191,7 @@ async def prepare_ligand(request: LigandPrepRequest):
 
 
 @app.post("/gnina_docking", tags=["Docking"])
-async def gnina_docking(request: DockingRequest):
+async def gnina_docking(request: DockingRequest_Gnina):
     """
     Runs the Gnina docking pipeline on an already-prepared protein and ligand.
     """
