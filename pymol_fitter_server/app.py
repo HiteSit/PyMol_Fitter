@@ -76,14 +76,11 @@ class DockingRequest_Gnina(BaseModel):
     )
 
 class DockingRequest_AutodockGPU(BaseModel):
-    meeko_protein_content: str = Field(..., description="PDBQT content from Meeko preparation")
-    meeko_gpf_content: str = Field(..., description="GPF content from Meeko preparation")
-    prepared_ligand_content: str = Field(..., description="SDF content of prepared ligands")
-
-    # Optional auxiliary files from Meeko preparation
-    boron_silicon_content: Optional[str] = Field(
-        None, description="Content of boron-silicon-atom_par.dat file if it exists"
+    meeko_preparation: Dict[str, Any] = Field(
+        ..., 
+        description="Complete dictionary from Meeko protein preparation containing prepared_protein_content, box_pdb, box_txt, gpf_content, and dat_files"
     )
+    prepared_ligand_content: str = Field(..., description="SDF content of prepared ligands")
 
     # Core AutodockGPU parameters
     n_runs: int = Field(100, description="Number of docking runs")
@@ -123,7 +120,7 @@ async def prepare_protein(request: ProteinPrepRequest):
         box_pdb = None
         box_txt = None
         gpf_content = None
-        boron_silicon_content = None
+        dat_files = {}
 
         try:
             if request.preparator == "Meeko":
@@ -159,11 +156,11 @@ async def prepare_protein(request: ProteinPrepRequest):
                 if gpf_path.exists():
                     gpf_content = gpf_path.read_text()
                 
-                # Read boron-silicon-atom_par.dat content if it exists
-                boron_silicon_content = None
-                boron_silicon_path = gpf_path.parent / "boron-silicon-atom_par.dat"
-                if boron_silicon_path.exists():
-                    boron_silicon_content = boron_silicon_path.read_text()
+                # Read all .dat files in the directory
+                dat_files = {}
+                if gpf_path.exists():
+                    for dat_file in gpf_path.parent.glob("*.dat"):
+                        dat_files[dat_file.name] = dat_file.read_text()
 
             else:  # PDBFixer or Protoss
                 output_protein_path = temp_path / "protein_prepared.pdb"
@@ -179,7 +176,7 @@ async def prepare_protein(request: ProteinPrepRequest):
                 "box_pdb": box_pdb,
                 "box_txt": box_txt,
                 "gpf_content": gpf_content,
-                "boron_silicon_content": boron_silicon_content,
+                "dat_files": dat_files,
             }
 
         except Exception as e:
@@ -287,17 +284,32 @@ async def autodock_gpu_docking(request: DockingRequest_AutodockGPU):
         temp_path = Path(temp_dir)
         
         try:
-            # --- 1. Save Meeko outputs to recreate meeko_output dict ---
+            # --- 1. Extract and save all files from Meeko preparation ---
+            meeko_prep = request.meeko_preparation
+            
+            # Save PDBQT file
             pdbqt_path = temp_path / "protein.pdbqt"
+            pdbqt_path.write_text(meeko_prep["prepared_protein_content"])
+            
+            # Save GPF file
             gpf_path = temp_path / "protein.gpf"
+            if meeko_prep.get("gpf_content"):
+                gpf_path.write_text(meeko_prep["gpf_content"])
             
-            pdbqt_path.write_text(request.meeko_protein_content)
-            gpf_path.write_text(request.meeko_gpf_content)
+            # Save box files if present
+            if meeko_prep.get("box_pdb"):
+                box_pdb_path = temp_path / "protein.box.pdb"
+                box_pdb_path.write_text(meeko_prep["box_pdb"])
             
-            # Recreate boron-silicon-atom_par.dat file if provided
-            if request.boron_silicon_content:
-                boron_silicon_path = temp_path / "boron-silicon-atom_par.dat"
-                boron_silicon_path.write_text(request.boron_silicon_content)
+            if meeko_prep.get("box_txt"):
+                box_txt_path = temp_path / "protein.box.txt"
+                box_txt_path.write_text(meeko_prep["box_txt"])
+            
+            # Save all .dat files with their original names
+            if meeko_prep.get("dat_files"):
+                for filename, content in meeko_prep["dat_files"].items():
+                    dat_path = temp_path / filename
+                    dat_path.write_text(content)
             
             # --- 2. Save prepared ligands and parse molecules ---
             ligand_path = temp_path / "ligands.sdf"
@@ -319,20 +331,22 @@ async def autodock_gpu_docking(request: DockingRequest_AutodockGPU):
             docking_output_dir = temp_path / "docking_results"
             docking_output_dir.mkdir(exist_ok=True)
             
-            # Copy GPF and auxiliary files to docking output directory for grid generation
+            # Copy all necessary files to docking output directory for grid generation
             docking_gpf_path = docking_output_dir / "protein.gpf"
             docking_pdbqt_path = docking_output_dir / "protein.pdbqt"
             
             # Fix GPF content to use correct filenames (replace protein_meeko with protein)
-            fixed_gpf_content = request.meeko_gpf_content.replace("protein_meeko", "protein")
+            fixed_gpf_content = meeko_prep["gpf_content"].replace("protein_meeko", "protein")
             fixed_gpf_content = fixed_gpf_content.replace("protein_prepared", "protein")
             
             docking_gpf_path.write_text(fixed_gpf_content)
-            docking_pdbqt_path.write_text(request.meeko_protein_content)
+            docking_pdbqt_path.write_text(meeko_prep["prepared_protein_content"])
             
-            if request.boron_silicon_content:
-                boron_silicon_docking_path = docking_output_dir / "boron-silicon-atom_par.dat"
-                boron_silicon_docking_path.write_text(request.boron_silicon_content)
+            # Copy all .dat files to docking directory with their original names
+            if meeko_prep.get("dat_files"):
+                for filename, content in meeko_prep["dat_files"].items():
+                    docking_dat_path = docking_output_dir / filename
+                    docking_dat_path.write_text(content)
             
             # Update meeko_output to use docking directory paths
             meeko_output = {
