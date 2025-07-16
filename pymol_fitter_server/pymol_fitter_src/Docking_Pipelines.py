@@ -129,16 +129,30 @@ class AutodockGPU_Docking:
     AutodockGPU docking class for GPU-accelerated molecular docking using AutodockGPU
     """
 
-    def __init__(self, n_runs: int = 100, rmstol: float = 1.2):
+    def __init__(self, n_runs: int = 100, rmstol: float = 1.2, **kwargs):
         """
         Initialize AutodockGPU docking
 
         Args:
             n_runs: Number of docking runs to perform
             rmstol: RMSD tolerance for clustering
+            **kwargs: Additional AutodockGPU parameters as key-value pairs
+                     Example: max_evals=2500000, lsmet='ad', unbound_model='bound'
+                     
+        Common AutodockGPU parameters:
+            max_evals: Maximum number of evaluations (default: 2500000)
+            lsmet: Local search method ('ad', 'sw', 'none')
+            unbound_model: Unbound model ('bound', 'extended', 'compact')
+            devnum: GPU device number (default: 0)
+            loadbalance: Enable load balancing (True/False)
+            xmloutput: Enable XML output (True/False)
         """
         self.n_runs = n_runs
         self.rmstol = rmstol
+        self.additional_params = kwargs
+        
+        # Validate common parameters
+        self._validate_parameters()
         
         # Environment variables for AutodockGPU binaries (easily commentable for testing)
         os.environ["HYPERDOCK_AUTODOCK_GPU_BIN"] = "/home/hitesit/Software/AutoDock_Commons/adgpu-v1.6_linux_x64_cuda12_128wi"
@@ -159,6 +173,23 @@ class AutodockGPU_Docking:
 
         Returns:
             List of paths to final docked SDF files
+            
+        Example:
+            # Basic usage
+            docker = AutodockGPU_Docking(n_runs=100, rmstol=1.2)
+            results = docker(molecules, meeko_output, output_dir)
+            
+            # With additional parameters
+            docker = AutodockGPU_Docking(
+                n_runs=50, 
+                rmstol=1.0,
+                max_evals=2500000,
+                lsmet='ad',
+                unbound_model='bound',
+                devnum=0,
+                loadbalance=True
+            )
+            results = docker(molecules, meeko_output, output_dir)
         """
         # Create directory structure
         output_dir.mkdir(exist_ok=True)
@@ -299,14 +330,7 @@ class AutodockGPU_Docking:
         if not adgpu_bin:
             raise ValueError("HYPERDOCK_AUTODOCK_GPU_BIN environment variable not set")
         
-        cmd = [
-            adgpu_bin,
-            "--lfile", ligand_pdbqt.name,
-            "--ffile", ligand_maps_fld.name,
-            "--resnam", dlg_file.stem,
-            "--rmstol", str(self.rmstol),
-            "--nrun", str(self.n_runs)
-        ]
+        cmd = self._build_autodock_command(adgpu_bin, ligand_pdbqt, ligand_maps_fld, dlg_file)
         
         result = subprocess.run(cmd, capture_output=True, text=True, cwd=ligand_workdir)
         
@@ -372,6 +396,62 @@ class AutodockGPU_Docking:
         else:
             print(f"WARNING: No SDF output generated for {mol_name}")
             return None
+
+    def _build_autodock_command(self, adgpu_bin: str, ligand_pdbqt: Path, 
+                               ligand_maps_fld: Path, dlg_file: Path) -> List[str]:
+        """
+        Build AutodockGPU command with all parameters
+        
+        Args:
+            adgpu_bin: Path to AutodockGPU binary
+            ligand_pdbqt: Path to ligand PDBQT file
+            ligand_maps_fld: Path to maps FLD file
+            dlg_file: Path to output DLG file
+            
+        Returns:
+            List of command arguments
+        """
+        # Core required parameters (cannot be overridden)
+        cmd = [
+            adgpu_bin,
+            "--lfile", ligand_pdbqt.name,
+            "--ffile", ligand_maps_fld.name,
+            "--resnam", dlg_file.stem,
+        ]
+        
+        # Default parameters (can be overridden by kwargs)
+        cmd.extend(["--rmstol", str(self.rmstol)])
+        cmd.extend(["--nrun", str(self.n_runs)])
+        
+        # Additional parameters from kwargs
+        for param, value in self.additional_params.items():
+            if value is None:
+                continue
+            elif isinstance(value, bool):
+                if value:
+                    cmd.append(f"--{param}")
+            else:
+                cmd.extend([f"--{param}", str(value)])
+        
+        return cmd
+
+    def _validate_parameters(self):
+        """Validate common AutodockGPU parameters"""
+        # Protected parameters that cannot be overridden
+        protected_params = {'lfile', 'ffile', 'resnam'}
+        
+        for param in protected_params:
+            if param in self.additional_params:
+                raise ValueError(f"Parameter '{param}' cannot be overridden as it's managed internally")
+        
+        # Validation for common parameters
+        if 'devnum' in self.additional_params:
+            if not isinstance(self.additional_params['devnum'], int) or self.additional_params['devnum'] < 0:
+                raise ValueError("devnum must be a non-negative integer")
+        
+        if 'autostop' in self.additional_params:
+            if not isinstance(self.additional_params['autostop'], int) or self.additional_params['autostop'] < 0:
+                raise ValueError("autostop must be a non-negative integer")
 
     def _add_pose_numbers(self, sdf_file: Path, mol_name: str):
         """Add pose numbers to docked molecules"""
