@@ -208,3 +208,13 @@ The repository includes `dkoes_show_contacts.py` (by David Koes) for protein-lig
 - Press **F3** to show contacts for any selected molecule/ligand
 - Displays polar contacts, hydrogen bonds, and clashes with color coding
 - Useful for analyzing docking results
+```
+
+## Environment Management
+
+### Conda Environment Setup
+- If you need to run python code (whatever type of python code... E.g pytest, python -c ") you need to first activate the right conda environment:
+  - "cheminf_3_11"
+    ```
+    conda activate cheminf_3_11 && python mycommand.py
+    ```

@@ -246,11 +246,28 @@ class AutodockGPU_Docking:
             f.write(f"parameter_file {ad4_params_path}\n")
             f.write(original_content)
         
+        # # Copy the GPF file to the output directory
+        # gpf_file_in_output_dir = output_dir / gpf_file.name
+        # shutil.copy2(gpf_file, gpf_file_in_output_dir)
+        #
+        # # Copy the parameter file referenced in the GPF file
+        # parameter_file_name = "boron-silicon-atom_par.dat"
+        # original_param_file = gpf_file.parent / parameter_file_name
+        # if original_param_file.exists():
+        #     param_file_in_output_dir = output_dir / parameter_file_name
+        #     shutil.copy2(original_param_file, param_file_in_output_dir)
+        #
+        # # Copy the PDBQT file referenced in the GPF file
+        # pdbqt_file = Path(meeko_output["pdbqt_path"])
+        # if pdbqt_file.exists():
+        #     pdbqt_file_in_output_dir = output_dir / pdbqt_file.name
+        #     shutil.copy2(pdbqt_file, pdbqt_file_in_output_dir)
+        
         # Run autogrid4 to generate grid files
         autogrid_bin = os.environ.get("HYPERDOCK_AUTOGRID_BIN", "autogrid4")
         cmd = [autogrid_bin, "-p", gpf_file.name]
         
-        result = subprocess.run(cmd, capture_output=True, text=True, cwd=output_dir)
+        result = subprocess.run(cmd, capture_output=True, text=True, cwd=str(output_dir.resolve()))
         
         if result.returncode != 0:
             raise RuntimeError(f"autogrid4 failed with return code {result.returncode}: {result.stderr}")

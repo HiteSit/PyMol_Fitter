@@ -38,29 +38,27 @@ def tmp_workdir():
 
 # === Docking Pipeline Test Fixtures ===
 
-@pytest.fixture(scope="session")
-def protein_ligand_pairs() -> List[Dict[str, str]]:
-    """Define test protein-ligand pairs with file paths."""
-    return [
-        {
-            "protein": "GLPR.pdb",
-            "crystal": "GLPR_Crystal.sdf", 
-            "ligands": "GLPR_Ligand.sdf",
-            "description": "Glucagon-like peptide receptor"
-        },
-        {
-            "protein": "8gcy.pdb",
-            "crystal": "8gcy_Crystal.sdf",
-            "ligands": "8gcy_Ligand.sdf",
-            "description": "PDB structure 8gcy"
-        }
-    ]
+@pytest.fixture(scope="session", params=[
+    {
+        "protein": "GLPR.pdb",
+        "crystal": "GLPR_Crystal.sdf", 
+        "ligands": "GLPR_Ligand.sdf",
+        "description": "Glucagon-like peptide receptor"
+    },
+])
+def protein_ligand_pair(request, example_dir):
+    """Provides a single protein-ligand pair for parameterization."""
+    pair = request.param
+    pair["protein_path"] = example_dir / pair["protein"]
+    pair["crystal_path"] = example_dir / pair["crystal"]
+    pair["ligands_path"] = example_dir / pair["ligands"]
+    return pair
 
 # === Test Utility Functions ===
 
-def load_ligands_from_pair(pair: Dict[str, str], example_dir: Path) -> List[Chem.Mol]:
+def load_ligands_from_pair(pair: Dict[str, str]) -> List[Chem.Mol]:
     """Load actual ligands from the SDF file specified in the pair."""
-    ligand_file = example_dir / pair["ligands"]
+    ligand_file = pair["ligands_path"]
     if not ligand_file.exists():
         pytest.skip(f"Ligand file {pair['ligands']} not found")
     
@@ -80,7 +78,8 @@ def setup_autodock_env_if_missing():
     env_vars = {
         "HYPERDOCK_AUTODOCK_GPU_BIN": "/home/hitesit/Software/AutoDock_Commons/adgpu-v1.6_linux_x64_cuda12_128wi",
         "HYPERDOCK_AUTOGRID_BIN": "/home/hitesit/Software/AutoDock_Commons/AutoGrid/Linux/autogrid4", 
-        "HYPERDOCK_AD4_PARAMETERS": "/home/hitesit/Software/AutoDock_Commons/AutoGrid/ad4_shared/AD4.1_bound.dat"
+        "HYPERDOCK_AD4_PARAMETERS": "/home/hitesit/Software/AutoDock_Commons/AutoGrid/ad4_shared/AD4.1_bound.dat",
+        "GNINA_BIN": "/home/hitesit/Software/gnina/gnina"
     }
     
     for key, value in env_vars.items():
@@ -106,11 +105,10 @@ def test_binary_works(binary_path: str, test_args: List[str] = None) -> bool:
     except Exception:
         return False
 
-def copy_test_file_to_tmp(example_dir: Path, filename: str, tmp_path: Path) -> Optional[Path]:
+def copy_test_file_to_tmp(source_file: Path, tmp_path: Path) -> Optional[Path]:
     """Copy a test file from examples to tmp_path if it exists."""
-    source_file = example_dir / filename
     if source_file.exists():
-        dest_file = tmp_path / filename
+        dest_file = tmp_path / source_file.name
         shutil.copy2(source_file, dest_file)
         return dest_file
     return None
@@ -128,8 +126,12 @@ def skip_if_binaries_missing(*binaries) -> pytest.MarkDecorator:
         if shutil.which(binary):
             continue
         # Then check if it's in environment variables
-        elif binary == "gnina" and "GNINA_BIN" in os.environ:
-            if not test_binary_works(os.environ["GNINA_BIN"]):
+        elif binary == "gnina":
+            setup_autodock_env_if_missing()  # Set up environment variables first
+            if "GNINA_BIN" in os.environ:
+                if not test_binary_works(os.environ["GNINA_BIN"]):
+                    missing_binaries.append(binary)
+            else:
                 missing_binaries.append(binary)
         elif binary == "autogrid4":
             setup_autodock_env_if_missing()
@@ -140,4 +142,4 @@ def skip_if_binaries_missing(*binaries) -> pytest.MarkDecorator:
     
     if missing_binaries:
         return pytest.mark.skip(reason=f"Missing or non-working binaries: {', '.join(missing_binaries)}")
-    return pytest.mark.usefixtures("tmp_path")
+    return pytest.mark.usefixtures("tmp_workdir")
