@@ -18,6 +18,17 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from rdkit import Chem
 import datamol as dm
 
+# Import preparation modules
+from pymol_fitter_server.pymol_fitter_src.tools.Ligand_Preparation import LigandPreparator
+from pymol_fitter_server.pymol_fitter_src.tools.Protein_Preparation import (
+    ProteinPreparation_PDBFixer,
+    ProteinPreparation_Meeko
+)
+from pymol_fitter_server.pymol_fitter_src.Docking_Pipelines import (
+    Gnina_Docking,
+    AutodockGPU_Docking
+)
+
 # Test data directory
 @pytest.fixture(scope="session")
 def data_dir() -> Path:
@@ -31,9 +42,24 @@ def example_dir() -> Path:
 
 @pytest.fixture(scope="function")
 def tmp_workdir():
-    """Create a temporary working directory for each test."""
+    """
+    Create a temporary working directory with organized subdirectories.
+    
+    Structure:
+    - {tmp_dir}/
+      - gnina_results/
+      - autodock_results/
+    """
     with tempfile.TemporaryDirectory(prefix="test_pyfitter") as tmp_dir:
         workdir = Path(tmp_dir)
+        
+        # Create organized subdirectories
+        gnina_dir = workdir / "gnina_results"
+        gnina_dir.mkdir(exist_ok=True)
+        
+        autodock_dir = workdir / "autodock_results"
+        autodock_dir.mkdir(exist_ok=True)
+        
         yield workdir
 
 # === Docking Pipeline Test Fixtures ===
@@ -56,20 +82,35 @@ def protein_ligand_pair(request, example_dir):
 
 # === Test Utility Functions ===
 
-def load_ligands_from_pair(pair: Dict[str, str]) -> List[Chem.Mol]:
-    """Load actual ligands from the SDF file specified in the pair."""
-    ligand_file = pair["ligands_path"]
+def prepare_ligands_for_testing(ligand_file: Path) -> List[Chem.Mol]:
+    """
+    Prepare ligands using LigandPreparator exactly like Example_Run.py.
+    
+    Args:
+        ligand_file: Path to input SDF file
+        
+    Returns:
+        List of prepared RDKit molecules with explicit hydrogens
+    """
     if not ligand_file.exists():
-        pytest.skip(f"Ligand file {pair['ligands']} not found")
+        pytest.skip(f"Ligand file {ligand_file} not found")
     
-    mols = dm.read_sdf(str(ligand_file), sanitize=True, remove_hs=False)
+    # Use the same parameters as Example_Run.py (lines 52-60)
+    preparator = LigandPreparator(
+        protonation_method="scrubber",
+        enumerate_stereo=True,
+        get_tautomer=True,
+        generate_3d=True,
+        protonation_reference={
+            "GBB": "C1N2C(NC)=CN=C2C=CC=1"
+        }
+    )
+    
+    # Prepare from SDF - this returns molecules WITH explicit hydrogens
+    mols = preparator.prepare_from_sdf(ligand_file)
+    
     if not mols:
-        pytest.skip(f"No molecules found in {pair['ligands']}")
-    
-    # Ensure all molecules have names
-    for i, mol in enumerate(mols):
-        if mol and not mol.HasProp("_Name"):
-            mol.SetProp("_Name", f"ligand_{i}")
+        pytest.skip(f"No molecules prepared from {ligand_file}")
     
     return mols
 
@@ -116,6 +157,72 @@ def copy_test_file_to_tmp(source_file: Path, tmp_path: Path) -> Optional[Path]:
 def is_file_not_empty(file_path: Path) -> bool:
     """Check if file exists and is not empty."""
     return file_path.exists() and file_path.stat().st_size > 0
+
+def run_gnina_pipeline(protein_file: Path, crystal_file: Path, ligand_file: Path, 
+                      output_dir: Path, n_confs: int = 10, mode: str = "smina_like") -> List[Path]:
+    """
+    Run the complete Gnina pipeline following Example_Run.py pattern.
+    
+    Args:
+        protein_file: Path to protein PDB file
+        crystal_file: Path to crystal ligand SDF file
+        ligand_file: Path to ligands SDF file
+        output_dir: Directory to save outputs
+        n_confs: Number of conformations (default: 10)
+        mode: Docking mode - "gnina_gpu" or "smina_like" (default: "smina_like")
+        
+    Returns:
+        List of docked SDF file paths
+    """
+    # Step 1: Protein preparation with PDBFixer (Example_Run.py lines 48-49)
+    protein_prep = ProteinPreparation_PDBFixer()
+    prepared_protein = output_dir / "protein_prep.pdb"
+    protein_prep(protein_file, prepared_protein)
+    
+    # Step 2: Ligand preparation (Example_Run.py lines 52-62)
+    ligands = prepare_ligands_for_testing(ligand_file)
+    
+    # Step 3: Run Gnina docking (Example_Run.py lines 65-77)
+    docker = Gnina_Docking(n_confs=n_confs, n_cpus=4, mode=mode)
+    docked_files = docker(
+        molecules=ligands,
+        protein_pdb=prepared_protein,
+        crystal_ligand=crystal_file,
+        output_dir=output_dir
+    )
+    
+    return docked_files
+
+
+def run_autodockgpu_pipeline(protein_file: Path, crystal_file: Path, ligand_file: Path,
+                            output_dir: Path, n_runs: int = 100) -> List[Path]:
+    """
+    Run the complete AutodockGPU pipeline following Example_Run.py pattern.
+    
+    Args:
+        protein_file: Path to protein PDB file
+        crystal_file: Path to crystal ligand SDF file
+        ligand_file: Path to ligands SDF file
+        output_dir: Directory to save outputs
+        n_runs: Number of docking runs (default: 100)
+        
+    Returns:
+        List of docked SDF file paths
+    """
+    # Step 1: Protein preparation with Meeko (Example_Run.py lines 83-86)
+    protein_prep = ProteinPreparation_Meeko()
+    meeko_protein_output = output_dir / "protein_meeko.pdb"
+    meeko_output = protein_prep(protein_file, meeko_protein_output, crystal_file)
+    
+    # Step 2: Ligand preparation (Example_Run.py lines 89-99)
+    ligands = prepare_ligands_for_testing(ligand_file)
+    
+    # Step 3: Run AutodockGPU docking (Example_Run.py lines 101-103)
+    docker = AutodockGPU_Docking(n_runs=n_runs, rmstol=1.2, autostop=0)
+    results = docker(molecules=ligands, meeko_output=meeko_output, output_dir=output_dir)
+    
+    return results
+
 
 def skip_if_binaries_missing(*binaries) -> pytest.MarkDecorator:
     """Skip test if required binaries are not available and working."""

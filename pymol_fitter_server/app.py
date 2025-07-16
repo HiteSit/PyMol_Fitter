@@ -75,28 +75,28 @@ class DockingRequest_Gnina(BaseModel):
         "gnina_gpu", description="Docking mode."
     )
 
-class MinimizationRequest(BaseModel):
-    protein_content: str = Field(..., description="Raw PDB content of the protein structure.")
-    ligand_sdf_content: str = Field(..., description="Raw SDF content of a single ligand.")
-
 class DockingRequest_AutodockGPU(BaseModel):
     meeko_protein_content: str = Field(..., description="PDBQT content from Meeko preparation")
     meeko_gpf_content: str = Field(..., description="GPF content from Meeko preparation")
     prepared_ligand_content: str = Field(..., description="SDF content of prepared ligands")
-    
+
     # Optional auxiliary files from Meeko preparation
     boron_silicon_content: Optional[str] = Field(
         None, description="Content of boron-silicon-atom_par.dat file if it exists"
     )
-    
+
     # Core AutodockGPU parameters
     n_runs: int = Field(100, description="Number of docking runs")
     rmstol: float = Field(1.2, description="RMSD tolerance for clustering")
-    
+
     # Flexible parameter system
     additional_params: Optional[Dict[str, Any]] = Field(
         None, description="Additional AutodockGPU parameters (e.g., {'devnum': 1, 'autostop': 0})"
     )
+
+class MinimizationRequest(BaseModel):
+    protein_content: str = Field(..., description="Raw PDB content of the protein structure.")
+    ligand_sdf_content: str = Field(..., description="Raw SDF content of a single ligand.")
 
 # --- API Endpoints ---
 

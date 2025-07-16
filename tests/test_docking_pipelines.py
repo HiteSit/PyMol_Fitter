@@ -8,12 +8,9 @@ from pathlib import Path
 from typing import List, Dict
 
 from pymol_fitter_server.pymol_fitter_src.Docking_Pipelines import Gnina_Docking, AutodockGPU_Docking
-from pymol_fitter_server.pymol_fitter_src.tools.Protein_Preparation import (
-    ProteinPreparation_PDBFixer,
-    ProteinPreparation_Meeko
-)
 from conftest import (
-    load_ligands_from_pair,
+    run_gnina_pipeline,
+    run_autodockgpu_pipeline,
     setup_autodock_env_if_missing,
     copy_test_file_to_tmp,
     is_file_not_empty,
@@ -45,53 +42,39 @@ class TestGninaDocking:
     def test_gnina_full_pipeline(self, protein_ligand_pair, tmp_workdir):
         """Test full Gnina pipeline (both modes): ligands → protein prep → docking."""
         
-        # Step 1: Load actual ligands from SDF file
-        ligands = load_ligands_from_pair(protein_ligand_pair)
-        
-        # Step 2: Copy and prepare protein
+        # Copy test files to tmp directory
         protein_file = copy_test_file_to_tmp(protein_ligand_pair["protein_path"], tmp_workdir)
         crystal_file = copy_test_file_to_tmp(protein_ligand_pair["crystal_path"], tmp_workdir)
+        ligand_file = copy_test_file_to_tmp(protein_ligand_pair["ligands_path"], tmp_workdir)
         
-        if not protein_file or not crystal_file:
+        if not protein_file or not crystal_file or not ligand_file:
             pytest.skip(f"Test files not available for {protein_ligand_pair['description']}")
         
-        # Step 3: Run protein preparation (PDBFixer)
-        preparator = ProteinPreparation_PDBFixer()
-        prepared_protein = tmp_workdir / "protein_prepared.pdb"
-        
-        try:
-            preparator(protein_file, prepared_protein)
-            assert is_file_not_empty(prepared_protein)
-        except Exception as e:
-            pytest.skip(f"Protein preparation failed: {e}")
-        
-        # Use only first ligand for testing to keep it fast
-        test_ligands = ligands[:1]
-
         # Test both smina-like and gnina_gpu modes
         for mode in ["smina_like", "gnina_gpu"]:
-            # Step 4: Run Gnina docking
-            docker = Gnina_Docking(n_confs=2, n_cpus=1, mode=mode)
-            output_dir = tmp_workdir / f"docking_results_{mode}"
+            output_dir = tmp_workdir / "gnina_results" / mode
+            output_dir.mkdir(exist_ok=True, parents=True)
             
             try:
-                docked_files = docker(
-                    molecules=test_ligands,
-                    protein_pdb=prepared_protein,
-                    crystal_ligand=crystal_file,
-                    output_dir=output_dir
+                # Run the complete pipeline using helper function
+                docked_files = run_gnina_pipeline(
+                    protein_file=protein_file,
+                    crystal_file=crystal_file,
+                    ligand_file=ligand_file,
+                    output_dir=output_dir,
+                    n_confs=2,  # Keep test fast
+                    mode=mode
                 )
                 
-                # Step 5: Verify output
-                assert len(docked_files) == len(test_ligands)
+                # Verify output
+                assert len(docked_files) > 0, f"No docked files generated for {mode}"
                 for docked_file in docked_files:
                     assert is_file_not_empty(docked_file)
                     assert docked_file.suffix == ".sdf"
                     assert "docked" in docked_file.name
                 
-                # Final report
                 print(f"GNINA {mode.upper()} PIPELINE - {protein_ligand_pair['description']}: PASSED")
-                print(f"Processed {len(ligands)} ligands, tested {len(test_ligands)}, generated {len(docked_files)} docked files")
+                print(f"Generated {len(docked_files)} docked files")
                     
             except Exception as e:
                 pytest.fail(f"Gnina docking ({mode}) failed: {e}")
@@ -151,62 +134,39 @@ class TestAutodockGPUDocking:
     def test_autodock_gpu_full_pipeline(self, protein_ligand_pair, tmp_workdir):
         """Test full AutodockGPU pipeline: ligands → Meeko prep → docking."""
         
-        # Step 1: Set up environment
+        # Set up environment
         setup_autodock_env_if_missing()
         
-        # Step 2: Load actual ligands from SDF file
-        ligands = load_ligands_from_pair(protein_ligand_pair)
-        
-        # Step 3: Copy test files
+        # Copy test files to tmp directory
         protein_file = copy_test_file_to_tmp(protein_ligand_pair["protein_path"], tmp_workdir)
         crystal_file = copy_test_file_to_tmp(protein_ligand_pair["crystal_path"], tmp_workdir)
+        ligand_file = copy_test_file_to_tmp(protein_ligand_pair["ligands_path"], tmp_workdir)
         
-        if not protein_file or not crystal_file:
+        if not protein_file or not crystal_file or not ligand_file:
             pytest.skip(f"Test files not available for {protein_ligand_pair['description']}")
         
-        # Step 4: Set up output directory (same pattern as Example_Run.py)
+        # Set up output directory
         output_dir = tmp_workdir / "autodock_results"
-        output_dir.mkdir(exist_ok=True)
-        
-        # Step 5: Run Meeko protein preparation (same pattern as Example_Run.py line 83)
-        preparator = ProteinPreparation_Meeko()
-        meeko_protein_output = output_dir / "protein_meeko.pdb"
         
         try:
-            meeko_result = preparator(protein_file, meeko_protein_output, crystal_file)
-            assert isinstance(meeko_result, dict), f"Expected dict, got {type(meeko_result)}"
-            meeko_output = meeko_result
-            
-            pdbqt_path = Path(meeko_output["pdbqt_path"])
-            gpf_path = Path(meeko_output["gpf_path"])
-            assert is_file_not_empty(pdbqt_path)
-            assert is_file_not_empty(gpf_path)
-            
-        except Exception as e:
-            pytest.skip(f"Meeko preparation failed: {e}")
-        
-        # Step 6: Run AutodockGPU docking
-        docker = AutodockGPU_Docking(n_runs=10, rmstol=1.2)
-        
-        test_ligands = ligands[:1]
-        
-        try:
-            docked_files = docker(
-                molecules=test_ligands,
-                meeko_output=meeko_output,
-                output_dir=output_dir
+            # Run the complete pipeline using helper function
+            docked_files = run_autodockgpu_pipeline(
+                protein_file=protein_file,
+                crystal_file=crystal_file,
+                ligand_file=ligand_file,
+                output_dir=output_dir,
+                n_runs=10  # Keep test fast
             )
             
-            if docked_files:
-                for docked_file in docked_files:
-                    assert is_file_not_empty(docked_file)
-                    assert docked_file.suffix == ".sdf"
-                    assert "AutodockGPU" in docked_file.name
-                
-                print(f"AUTODOCKGPU PIPELINE - {protein_ligand_pair['description']}: PASSED")
-                print(f"Processed {len(ligands)} ligands, tested {len(test_ligands)}, generated {len(docked_files)} docked files")
-            else:
-                print(f"AUTODOCKGPU PIPELINE - {protein_ligand_pair['description']}: NO OUTPUT")
+            # Verify output
+            assert len(docked_files) > 0, "No docked files generated"
+            for docked_file in docked_files:
+                assert is_file_not_empty(docked_file)
+                assert docked_file.suffix == ".sdf"
+                assert "AutodockGPU" in docked_file.name
+            
+            print(f"AUTODOCKGPU PIPELINE - {protein_ligand_pair['description']}: PASSED")
+            print(f"Generated {len(docked_files)} docked files")
             
         except Exception as e:
             pytest.fail(f"AutodockGPU docking failed: {e}")
