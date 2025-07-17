@@ -32,10 +32,14 @@ services:
     environment:
       - PATH=/usr/local/cuda-12/bin:${PATH}
       - LD_LIBRARY_PATH=/usr/local/cuda-12/lib64:${LD_LIBRARY_PATH}
+      - LD_LIBRARY_PATH=/opt/conda/lib:/usr/local/cuda-12/lib64:${LD_LIBRARY_PATH}
       - GPU_INCLUDE_PATH=/usr/local/cuda-12/include
       - GPU_LIBRARY_PATH=/usr/local/cuda-12/lib64
       - CUDA_HOME=/usr/local/cuda-12
       - MMTBX_CCP4_MONOMER_LIB=/opt/conda/pkgs/chem_data-2025.6-pyh19cb8ea_0/site-packages/chem_data/geostd
+      - AUTODOCK_GPU_BIN=/app/tools/adgpu_cuda
+      - AUTOGRID_BIN=/app/tools/AutoGrid/builddir/autogrid4
+      - AD4_PARAMETERS=/app/tools/AutoGrid/ad4_shared/AD4.1_bound.dat
     profiles:
       - gpu
     deploy:
