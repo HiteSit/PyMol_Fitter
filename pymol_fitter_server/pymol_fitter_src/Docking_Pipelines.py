@@ -15,6 +15,15 @@ from .tools.Ligand_Preparation import LigandPreparator
 from .tools.Protein_Preparation import ProteinPreparation_PDBFixer, ProteinPreparation_Protoss, ProteinPreparation_Meeko
 
 
+# Default paths for external software - centralized configuration
+DEFAULT_PATHS = {
+    "GNINA_PATH": "/home/hitesit/Software/gnina",
+    "AUTODOCK_GPU_BIN": "/home/hitesit/Software/AutoDock_Commons/adgpu-v1.6_linux_x64_cuda12_128wi",
+    "AUTOGRID_BIN": "/home/hitesit/Software/AutoDock_Commons/AutoGrid/Linux/autogrid4",
+    "AD4_PARAMETERS": "/home/hitesit/Software/AutoDock_Commons/AutoGrid/ad4_shared/AD4.1_bound.dat",
+}
+
+
 class Gnina_Docking:
     """
     Gnina docking class with configurable scoring modes
@@ -94,7 +103,8 @@ class Gnina_Docking:
 
             # Run docking
             env = os.environ.copy()
-            env["PATH"] = "/home/hitesit/Software/gnina:" + env.get("PATH", "")
+            gnina_path = os.environ.get("GNINA_PATH", DEFAULT_PATHS["GNINA_PATH"])
+            env["PATH"] = f"{gnina_path}:" + env.get("PATH", "")
             subprocess.run(cmd, check=True, env=env)
 
             # Add pose numbering
@@ -153,11 +163,6 @@ class AutodockGPU_Docking:
         
         # Validate common parameters
         self._validate_parameters()
-        
-        # Environment variables for AutodockGPU binaries (easily commentable for testing)
-        os.environ["HYPERDOCK_AUTODOCK_GPU_BIN"] = "/home/hitesit/Software/AutoDock_Commons/adgpu-v1.6_linux_x64_cuda12_128wi"
-        os.environ["HYPERDOCK_AUTOGRID_BIN"] = "/home/hitesit/Software/AutoDock_Commons/AutoGrid/Linux/autogrid4"
-        os.environ["HYPERDOCK_AD4_PARAMETERS"] = "/home/hitesit/Software/AutoDock_Commons/AutoGrid/ad4_shared/AD4.1_bound.dat"
 
     def __call__(self,
                  molecules: List[Chem.Mol],
@@ -233,9 +238,7 @@ class AutodockGPU_Docking:
         gpf_file = Path(meeko_output["gpf_path"])
         
         # Get AD4 parameters path
-        ad4_params_path = os.environ.get("HYPERDOCK_AD4_PARAMETERS")
-        if not ad4_params_path:
-            raise ValueError("HYPERDOCK_AD4_PARAMETERS environment variable not set")
+        ad4_params_path = os.environ.get("HYPERDOCK_AD4_PARAMETERS", DEFAULT_PATHS["AD4_PARAMETERS"])
         
         # Read original GPF content
         with open(gpf_file, 'r') as f:
@@ -264,7 +267,7 @@ class AutodockGPU_Docking:
         #     shutil.copy2(pdbqt_file, pdbqt_file_in_output_dir)
         
         # Run autogrid4 to generate grid files
-        autogrid_bin = os.environ.get("HYPERDOCK_AUTOGRID_BIN", "autogrid4")
+        autogrid_bin = os.environ.get("HYPERDOCK_AUTOGRID_BIN", DEFAULT_PATHS["AUTOGRID_BIN"])
         cmd = [autogrid_bin, "-p", gpf_file.name]
         
         result = subprocess.run(cmd, capture_output=True, text=True, cwd=str(output_dir.resolve()))
@@ -342,10 +345,7 @@ class AutodockGPU_Docking:
         
         # Step 2: Run AutoDock GPU
         dlg_file = ligand_workdir / "ligand.dlg"
-        adgpu_bin = os.environ.get("HYPERDOCK_AUTODOCK_GPU_BIN")
-        
-        if not adgpu_bin:
-            raise ValueError("HYPERDOCK_AUTODOCK_GPU_BIN environment variable not set")
+        adgpu_bin = os.environ.get("HYPERDOCK_AUTODOCK_GPU_BIN", DEFAULT_PATHS["AUTODOCK_GPU_BIN"])
         
         cmd = self._build_autodock_command(adgpu_bin, ligand_pdbqt, ligand_maps_fld, dlg_file)
         
