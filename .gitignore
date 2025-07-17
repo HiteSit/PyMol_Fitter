@@ -23,9 +23,6 @@ var/
 *.egg
 
 # Virtual environments
-venv/
-ENV/
-env/
 
 # Jupyter Notebook
 .ipynb_checkpoints
@@ -41,9 +38,7 @@ zipper.py
 *.swo
 .cursor/
 
-# Docker temp directories
-docker/data/*
-!docker/data/.gitkeep
+# Directories
 examples/output
 examples/api_output
 
