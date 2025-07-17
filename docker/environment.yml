@@ -6,6 +6,8 @@ dependencies:
   - python=3.10
   - biopython
   - biotite
+  - cloudpickle
+  - mols2grid
   - datamol
   - numpy
   - openbabel
@@ -19,7 +21,10 @@ dependencies:
   - rdkit
   - requests
   - flask
+  - fastapi
   - gunicorn
+  - uvicorn
+  - pydantic
   - pip
   - pip:
     - posebusters
