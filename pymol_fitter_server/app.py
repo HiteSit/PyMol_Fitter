@@ -97,6 +97,13 @@ class MinimizationRequest(BaseModel):
 
 # --- API Endpoints ---
 
+@app.get("/health", tags=["Health"])
+async def health_check():
+    """
+    Health check endpoint to confirm the server is running.
+    """
+    return {"status": "ok"}
+
 @app.post("/prepare_protein", tags=["Preparation"])
 async def prepare_protein(request: ProteinPrepRequest):
     """
