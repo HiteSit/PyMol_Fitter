@@ -25,6 +25,15 @@ COPY --chown=mambauser:mambauser docker/environment.yml /tmp/environment.yml
 RUN micromamba install -y -n base -f /tmp/environment.yml && \
     micromamba clean --all --yes
 
+# Install ChemData
+RUN cd /app/tools && \
+    wget https://github.com/cctbx/cctbx_project/releases/download/v2025.6/chem_data-2025.6-pyh19cb8ea_0.conda && \
+    micromamba install ./chem_data-2025.6-pyh19cb8ea_0.conda
+
+RUN git clone https://github.com/forlilab/molscrub.git && \
+    cd molscrub && \
+    pip install -e .
+
 # Cleanup
 RUN micromamba clean --all --yes && \
     # Remove package cache
@@ -47,10 +56,6 @@ RUN micromamba clean --all --yes && \
 
 # Set working directory for your project
 WORKDIR /app
-
-RUN git clone https://github.com/forlilab/molscrub.git && \
-    cd molscrub && \
-    pip install -e .
 
 # Install Autodock GPU
 RUN mkdir -p /app/tools && \

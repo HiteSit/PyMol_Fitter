@@ -6,11 +6,13 @@ dependencies:
   - python=3.10
   - biopython
   - biotite
+  - cctbx-base
   - cloudpickle
   - mols2grid
   - datamol
   - numpy
   - openbabel
+  - meeko
   - smina
   - openmm
   - openmmforcefields
