@@ -238,7 +238,7 @@ class AutodockGPU_Docking:
         gpf_file = Path(meeko_output["gpf_path"])
         
         # Get AD4 parameters path
-        ad4_params_path = os.environ.get("HYPERDOCK_AD4_PARAMETERS", DEFAULT_PATHS["AD4_PARAMETERS"])
+        ad4_params_path = os.environ.get("AD4_PARAMETERS", DEFAULT_PATHS["AD4_PARAMETERS"])
         
         # Read original GPF content
         with open(gpf_file, 'r') as f:
@@ -267,7 +267,7 @@ class AutodockGPU_Docking:
         #     shutil.copy2(pdbqt_file, pdbqt_file_in_output_dir)
         
         # Run autogrid4 to generate grid files
-        autogrid_bin = os.environ.get("HYPERDOCK_AUTOGRID_BIN", DEFAULT_PATHS["AUTOGRID_BIN"])
+        autogrid_bin = os.environ.get("AUTOGRID_BIN", DEFAULT_PATHS["AUTOGRID_BIN"])
         cmd = [autogrid_bin, "-p", gpf_file.name]
         
         result = subprocess.run(cmd, capture_output=True, text=True, cwd=str(output_dir.resolve()))
@@ -345,7 +345,7 @@ class AutodockGPU_Docking:
         
         # Step 2: Run AutoDock GPU
         dlg_file = ligand_workdir / "ligand.dlg"
-        adgpu_bin = os.environ.get("HYPERDOCK_AUTODOCK_GPU_BIN", DEFAULT_PATHS["AUTODOCK_GPU_BIN"])
+        adgpu_bin = os.environ.get("AUTODOCK_GPU_BIN", DEFAULT_PATHS["AUTODOCK_GPU_BIN"])
         
         cmd = self._build_autodock_command(adgpu_bin, ligand_pdbqt, ligand_maps_fld, dlg_file)
         

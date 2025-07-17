@@ -33,4 +33,4 @@ dependencies:
   - pip
   - pip:
     - posebusters
-    - cdpkit 
+    - cdpkit
