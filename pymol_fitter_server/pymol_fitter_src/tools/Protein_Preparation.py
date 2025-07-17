@@ -198,9 +198,8 @@ class ProteinPreparation_Meeko:
         """
         Initialize the ProteinPreparation_Meeko class.
         """
-        # Hardcoded environment variable path for mmtbx.reduce2
-        # This is a placeholder and can be easily removed or modified
-        self.mmtbx_ccp4_monomer_lib = "/home/hitesit/Software/FORK/geostd"
+        # Check for environment variable first, fallback to hardcoded path
+        self.mmtbx_ccp4_monomer_lib = os.environ.get("MMTBX_CCP4_MONOMER_LIB", "/home/hitesit/Software/FORK/geostd")
         
         # Error tracking attributes
         self.stdout_reduce = None
