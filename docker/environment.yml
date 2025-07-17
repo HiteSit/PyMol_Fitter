@@ -14,6 +14,7 @@ dependencies:
   - openbabel
   - meeko
   - smina
+  - cudatoolkit=11.8
   - openmm
   - openmmforcefields
   - pdbfixer
