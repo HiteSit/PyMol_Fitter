@@ -1,7 +1,6 @@
 # Python
 __pycache__/
 *.cursor/
-*.claude/
 *.py[cod]
 *$py.class
 *.so
@@ -26,6 +25,7 @@ var/
 venv/
 .venv/
 ENV/
+env/
 env.bak/
 venv.bak/
 
@@ -55,9 +55,9 @@ zipper.py
 *.swo
 .cursor/
 
-# Directories
-examples/output
-examples/api_output
+# Docker temp directories
+docker/data/*
+!docker/data/.gitkeep
 
 # Temporary directories
 tmp/

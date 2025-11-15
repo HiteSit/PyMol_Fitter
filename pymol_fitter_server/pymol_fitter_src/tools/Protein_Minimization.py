@@ -51,6 +51,77 @@ from openmmforcefields.generators import SystemGenerator
 UnitQuantity = Quantity
 
 
+def detect_best_openmm_platform() -> Tuple[Platform, Dict[str, str]]:
+    """
+    Detect and return the best available OpenMM platform with appropriate properties.
+
+    Priority order: CUDA > OpenCL > CPU > Reference
+
+    Returns
+    -------
+    Tuple[Platform, Dict[str, str]]
+        A tuple containing:
+        - Platform object for the best available platform
+        - Dictionary of platform properties (empty for CPU/Reference)
+
+    Notes
+    -----
+    - CUDA is preferred for NVIDIA GPUs (fastest)
+    - OpenCL is fallback for AMD/Intel GPUs or non-CUDA systems
+    - CPU is used when no GPU is available
+    - Reference is slowest but always available
+    """
+    # Get all available platforms
+    num_platforms = Platform.getNumPlatforms()
+    available_platforms = {
+        Platform.getPlatform(i).getName(): Platform.getPlatform(i)
+        for i in range(num_platforms)
+    }
+
+    print(f"Available OpenMM platforms: {list(available_platforms.keys())}")
+
+    # Try CUDA first (fastest for NVIDIA GPUs)
+    if 'CUDA' in available_platforms:
+        try:
+            platform = available_platforms['CUDA']
+            properties = {
+                'Precision': 'mixed',
+                'CudaDeviceIndex': '0'
+            }
+            print(f"Using CUDA platform with mixed precision")
+            return platform, properties
+        except Exception as e:
+            print(f"CUDA platform available but failed to initialize: {e}")
+
+    # Try OpenCL (fallback for AMD/Intel GPUs)
+    if 'OpenCL' in available_platforms:
+        try:
+            platform = available_platforms['OpenCL']
+            properties = {
+                'Precision': 'mixed',
+                'OpenCLDeviceIndex': '0'
+            }
+            print(f"Using OpenCL platform with mixed precision")
+            return platform, properties
+        except Exception as e:
+            print(f"OpenCL platform available but failed to initialize: {e}")
+
+    # Fallback to CPU
+    if 'CPU' in available_platforms:
+        platform = available_platforms['CPU']
+        print(f"Using CPU platform (no GPU available)")
+        return platform, {}
+
+    # Last resort: Reference platform (very slow)
+    if 'Reference' in available_platforms:
+        platform = available_platforms['Reference']
+        print(f"WARNING: Using Reference platform (very slow, only for testing)")
+        return platform, {}
+
+    # This should never happen
+    raise RuntimeError("No OpenMM platform available!")
+
+
 def calc_rmsd_mcs_with_timeout(mol, ref, chirality=True, timeout=30):
     """
     Calculate RMSD between molecules with a timeout mechanism.
@@ -217,8 +288,8 @@ def minimize_complex(prot_path: Union[str, Path], lig_mol: Chem.rdchem.Mol) -> D
         0.002 * unit.picoseconds,
     )
     
-    platform: Platform = Platform.getPlatformByName('CUDA')
-    proprieties: Dict[str, str] = {'Precision': 'mixed', 'CudaDeviceIndex': "0"}
+    # Detect best available platform (CUDA → OpenCL → CPU)
+    platform, proprieties = detect_best_openmm_platform()
 
     simulation: Simulation = Simulation(
         modeller.topology, 

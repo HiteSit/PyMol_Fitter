@@ -67,18 +67,34 @@ def tmp_workdir():
 @pytest.fixture(scope="session", params=[
     {
         "protein": "GLPR.pdb",
-        "crystal": "GLPR_Crystal.sdf", 
+        "crystal": "GLPR_Crystal.sdf",
         "ligands": "GLPR_Ligand.sdf",
         "description": "Glucagon-like peptide receptor"
     },
+    {
+        "protein": "8gcy.pdb",
+        "crystal": "8gcy_Crystal.sdf",
+        "ligands": "8gcy_Ligand.sdf",
+        "description": "8GCY protein structure"
+    },
 ])
 def protein_ligand_pair(request, example_dir):
-    """Provides a single protein-ligand pair for parameterization."""
+    """Provides protein-ligand pairs for parameterized testing.
+
+    Tests will run with both GLPR and 8GCY datasets to ensure robustness
+    across different protein families and binding sites.
+    """
     pair = request.param
     pair["protein_path"] = example_dir / pair["protein"]
     pair["crystal_path"] = example_dir / pair["crystal"]
     pair["ligands_path"] = example_dir / pair["ligands"]
     return pair
+
+
+@pytest.fixture(scope="session")
+def multi_ligand_file(example_dir):
+    """Provides path to multi-ligand SDF file for batch testing."""
+    return example_dir / "Ligands_To_Dock.sdf"
 
 # === Test Utility Functions ===
 
