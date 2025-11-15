@@ -1,0 +1,214 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pymol-fitter"
+version = "2.0.0"
+description = "A comprehensive protein-ligand docking and minimization toolkit with PyMOL integration"
+authors = [
+    {name = "HiteSit", email = "hitesit@example.com"}
+]
+readme = "README.md"
+requires-python = ">=3.10,<3.11"
+license = {text = "MIT"}
+keywords = ["molecular-docking", "drug-discovery", "computational-chemistry", "pymol", "protein-ligand"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+]
+
+dependencies = [
+    # Core scientific computing
+    "numpy>=1.24.0,<2.0.0",
+    "pandas>=2.0.0",
+
+    # Chemistry and molecular modeling
+    "rdkit>=2023.9.1",
+    "datamol>=0.12.0",
+    "biopython>=1.81",
+    "biotite>=0.38.0",
+    # "openbabel-wheel>=3.1.1",  # Install via conda if needed
+
+    # Molecular docking and preparation
+    # "meeko>=0.5.0",  # Install via conda if needed
+    # "pdbfixer>=1.9",  # Install via conda if needed
+    "cdpkit>=1.1.1",
+    "posebusters>=0.2.8",
+
+    # OpenMM and force fields (these may need conda installation)
+    # "openmm>=8.0.0",  # Install via conda if needed
+    # "openmmforcefields>=0.12.0",  # Install via conda if needed
+    # "openff-toolkit>=0.14.0",  # Install via conda if needed
+
+    # Web framework and API
+    "fastapi>=0.104.0",
+    "uvicorn[standard]>=0.24.0",
+    "gunicorn>=21.2.0",
+    "pydantic>=2.0.0",
+
+    # HTTP and utilities
+    "requests>=2.31.0",
+    "flask>=3.0.0",  # For backward compatibility
+    "cloudpickle>=3.0.0",
+
+    # Visualization and data handling
+    "mols2grid>=2.0.0",
+]
+
+[project.optional-dependencies]
+# Development dependencies
+dev = [
+    "pytest>=7.4.0",
+    "pytest-cov>=4.1.0",
+    "pytest-xdist>=3.3.0",
+    "ruff>=0.1.0",
+    "black>=23.0.0",
+    "mypy>=1.5.0",
+    "ipython>=8.12.0",
+    "jupyter>=1.0.0",
+    "notebook>=7.0.0",
+]
+
+# GPU support (CUDA-based)
+gpu = [
+    "cupy-cuda12x>=12.0.0",  # For CUDA 12.x
+]
+
+# Optional enhanced ligand preparation
+enhanced-prep = [
+    "molscrub>=0.2.0",  # Scrubber for protonation
+]
+
+# All optional dependencies
+all = [
+    "pymol-fitter[dev,enhanced-prep]",
+]
+
+[project.scripts]
+# Entry points for command-line tools
+pymol-fitter-server = "pymol_fitter_server.app:main"
+
+[project.urls]
+Homepage = "https://github.com/HiteSit/PyMol_Fitter"
+Repository = "https://github.com/HiteSit/PyMol_Fitter"
+Issues = "https://github.com/HiteSit/PyMol_Fitter/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["pymol_fitter_server", "pymol_fitter_plugin"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = [
+    "-v",
+    "--strict-markers",
+    "--tb=short",
+    "--cov=pymol_fitter_server",
+    "--cov-report=term-missing",
+    "--cov-report=html",
+]
+markers = [
+    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+    "gpu: marks tests that require GPU support",
+    "integration: marks integration tests",
+    "unit: marks unit tests",
+]
+filterwarnings = [
+    "ignore::UserWarning",
+    "ignore::DeprecationWarning",
+]
+
+[tool.coverage.run]
+source = ["pymol_fitter_server", "pymol_fitter_plugin"]
+omit = [
+    "*/tests/*",
+    "*/OLD/*",
+    "*/__pycache__/*",
+]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "def __repr__",
+    "raise AssertionError",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
+    "class .*\\bProtocol\\):",
+    "@(abc\\.)?abstractmethod",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "B",   # flake8-bugbear
+    "C4",  # flake8-comprehensions
+    "UP",  # pyupgrade
+]
+ignore = [
+    "E501",  # line too long (handled by black)
+    "B008",  # do not perform function calls in argument defaults
+    "C901",  # too complex
+    "W191",  # indentation contains tabs
+]
+
+[tool.ruff.per-file-ignores]
+"__init__.py" = ["F401"]  # Unused imports in __init__.py
+"tests/**/*.py" = ["F401", "F811"]  # Allow unused imports and redefinitions in tests
+
+[tool.black]
+line-length = 120
+target-version = ['py310']
+include = '\.pyi?$'
+exclude = '''
+/(
+    \.git
+  | \.hg
+  | \.mypy_cache
+  | \.tox
+  | \.venv
+  | _build
+  | buck-out
+  | build
+  | dist
+  | OLD
+)/
+'''
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_configs = true
+ignore_missing_imports = true
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+check_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+warn_no_return = true
+strict_equality = true
+
+[[tool.mypy.overrides]]
+module = [
+    "rdkit.*",
+    "openbabel.*",
+    "meeko.*",
+    "pdbfixer.*",
+    "openmm.*",
+    "CDPL.*",
+    "biotite.*",
+]
+ignore_missing_imports = true
