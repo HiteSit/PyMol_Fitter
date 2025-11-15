@@ -23,11 +23,26 @@ var/
 
 # Virtual environments
 venv/
+.venv/
 ENV/
 env/
+env.bak/
+venv.bak/
+
+# UV package manager
+.python-version
+uv.lock
 
 # Jupyter Notebook
 .ipynb_checkpoints
+
+# Testing and coverage
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.mypy_cache/
+.ruff_cache/
 
 # Stuff
 0_Resources/
