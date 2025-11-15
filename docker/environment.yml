@@ -6,10 +6,15 @@ dependencies:
   - python=3.10
   - biopython
   - biotite
+  - cctbx-base
+  - cloudpickle
+  - mols2grid
   - datamol
   - numpy
   - openbabel
+  - meeko
   - smina
+  - cudatoolkit=11.8
   - openmm
   - openmmforcefields
   - pdbfixer
@@ -19,8 +24,14 @@ dependencies:
   - rdkit
   - requests
   - flask
+  - fastapi
   - gunicorn
+  - uvicorn
+  - pydantic
+  - meson
+  - ninja
+  - cudnn
   - pip
   - pip:
     - posebusters
-    - cdpkit 
+    - cdpkit

@@ -2,6 +2,7 @@
 FROM mambaorg/micromamba:2.0.8
 
 USER root
+
 RUN apt-get update && apt-get install -y \
     build-essential \
     libgl1-mesa-glx \
@@ -11,8 +12,15 @@ RUN apt-get update && apt-get install -y \
     git \
     curl \
     wget \
+    tcsh \
+    meson \
+    ninja-build \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p /app/tools && \
+    chown -R mambauser:mambauser /app/
+
 USER mambauser
 
 # Set environment variables to ensure conda environment activation during build
@@ -26,57 +34,70 @@ RUN micromamba install -y -n base -f /tmp/environment.yml && \
     micromamba clean --all --yes
 
 # Cleanup
-RUN micromamba clean --all --yes && \
-    # Remove package cache
-    rm -rf /opt/conda/pkgs/* && \
-    # Remove documentation
-    rm -rf /opt/conda/share/doc/* && \
-    rm -rf /opt/conda/share/man/* && \
-    # Remove tests
-    find /opt/conda -name "tests" -type d -exec rm -rf {} +; true && \
-    find /opt/conda -name "test" -type d -exec rm -rf {} +; true && \
-    # Remove unnecessary Python cache files
-    find /opt/conda -name "__pycache__" -type d -exec rm -rf {} +; true && \
-    find /opt/conda -name "*.pyc" -delete && \
-    # Remove examples
-    find /opt/conda -name "examples" -type d -exec rm -rf {} +; true && \
-    # Remove unused files from large packages
-    rm -rf /opt/conda/lib/python*/site-packages/rdkit/Docs && \
-    rm -rf /opt/conda/lib/python*/site-packages/rdkit/Contrib && \
-    rm -rf /opt/conda/lib/python*/site-packages/pymol/data/movies
+RUN micromamba clean --all --yes
 
 # Set working directory for your project
 WORKDIR /app
 
-RUN git clone https://github.com/forlilab/molscrub.git && \
+# Install ChemData
+RUN cd /app/tools && \
+    wget https://github.com/cctbx/cctbx_project/releases/download/v2025.6/chem_data-2025.6-pyh19cb8ea_0.conda && \
+    micromamba install ./chem_data-2025.6-pyh19cb8ea_0.conda
+
+RUN cd /app/tools && \
+    git clone https://github.com/forlilab/molscrub.git && \
     cd molscrub && \
     pip install -e .
 
-# Create the source directory
-RUN mkdir -p /app/pymol_fitter_src
-
 # Install Autodock GPU
-RUN mkdir -p /app/tools && \
-    cd /app/tools && \
-    wget -O adgpu https://github.com/ccsb-scripps/AutoDock-GPU/releases/download/v1.6/adgpu-v1.6_linux_x64_cuda12_128wi && \
-    chmod +x adgpu
+RUN cd /app/tools && \
+    wget -O adgpu_cuda https://github.com/ccsb-scripps/AutoDock-GPU/releases/download/v1.6/adgpu-v1.6_linux_x64_cuda12_128wi && \
+    chmod +x adgpu_cuda
+
+# Install AutoGrid
+RUN cd /app/tools && \
+    git clone https://github.com/ccsb-scripps/AutoGrid && \
+    cd AutoGrid && \
+    meson setup builddir && \
+    cd builddir && \
+    meson compile
+
+# Install Gnina
+RUN cd /app/tools && \
+    wget -O gnina https://github.com/gnina/gnina/releases/download/v1.3.2/gnina.1.3.2 && \
+    chmod +x gnina
 
 # Add tools directory to PATH
 ENV PATH="/app/tools:$PATH"
 
-# Copy the server computational code
-COPY --chown=mambauser:mambauser ../pymol_fitter_server/pymol_fitter_src/*.py /app/pymol_fitter_src/
+# Copy the entire pymol_fitter_server directory structure
+COPY --chown=mambauser:mambauser pymol_fitter_server/ /app/pymol_fitter_server/
 
-# Copy the Flask application
-COPY --chown=mambauser:mambauser ../pymol_fitter_server/app.py /app/
+# Set Python path to find modules
+ENV PYTHONPATH="/app:$PYTHONPATH"
+
+# Core CUDA paths
+ENV CUDA_HOME=/usr/local/cuda-12 \
+    PATH=/usr/local/cuda-12/bin:${PATH} \
+    LD_LIBRARY_PATH=/opt/conda/lib:/usr/local/cuda-12/lib64:${LD_LIBRARY_PATH}
+
+# Optional helper vars
+ENV GPU_INCLUDE_PATH=/usr/local/cuda-12/include \
+    GPU_LIBRARY_PATH=/usr/local/cuda-12/lib64
+
+# Application‑specific bins & data
+ENV AUTODOCK_GPU_BIN=/app/tools/adgpu_cuda \
+    AUTOGRID_BIN=/app/tools/AutoGrid/builddir/autogrid4 \
+    AD4_PARAMETERS=/app/tools/AutoGrid/ad4_shared/AD4.1_bound.dat \
+    MMTBX_CCP4_MONOMER_LIB=/opt/conda/pkgs/chem_data-2025.6-pyh19cb8ea_0/site-packages/chem_data/geostd
 
 # Create a data directory for output files
 RUN mkdir -p /app/data
 VOLUME /app/data
 
-# Expose port for Flask
+# Expose port for FastAPI
 EXPOSE 5000
 
 # The default entrypoint in the micromamba image automatically 
 # activates the base environment
-CMD ["sh", "-c", "gunicorn --timeout ${GUNICORN_TIMEOUT:-600} --bind 0.0.0.0:5000 app:app"]
+CMD ["uvicorn", "pymol_fitter_server.app:app", "--host", "0.0.0.0", "--port", "5000", "--timeout-keep-alive", "600"]

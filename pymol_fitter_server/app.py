@@ -1,256 +1,422 @@
-from flask import Flask, request, jsonify
-import os
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
+import base64
 import tempfile
 from pathlib import Path
-import logging
-import base64
-import json
-from typing import Dict, Union, Any
+from typing import List, Optional, Literal, Dict, Any
+from rdkit import Chem
+import datamol as dm
 
-# Import the PyMOL docking module
-from pymol_fitter_src.Docking_Engine import Pymol_Docking, outer_minimization
-
-app = Flask(__name__)
-
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+# Import necessary classes from the project
+from .pymol_fitter_src.tools.Protein_Preparation import (
+    ProteinPreparation_PDBFixer,
+    ProteinPreparation_Protoss,
+    ProteinPreparation_Meeko,
 )
-logger = logging.getLogger(__name__)
+from .pymol_fitter_src.tools.Ligand_Preparation import LigandPreparator
+from .pymol_fitter_src.tools.Protein_Minimization import minimize_complex
+from .pymol_fitter_src.Docking_Pipelines import Gnina_Docking, AutodockGPU_Docking
 
-@app.route('/health', methods=['GET'])
-def health_check():
-    """Simple health check endpoint."""
-    return jsonify({"status": "healthy"})
+app = FastAPI(
+    title="PyMol Fitter API",
+    description="An API for molecular docking and preparation.",
+    version="2.0",
+)
 
-@app.route('/dock', methods=["POST"])
-def dock_minimize():
-    try:
-        data = request.get_json()
-            
-        protein_data = data.get("protein")
-        ligand_data = data.get("ligand")
-        crystal_data = data.get("crystal")
-        is_smiles = data.get("is_smiles", False)
-        minimization_bool = data.get("minimize", False)
-        dock_mode = data.get("dock_mode", "Dock")
-        output_name = data.get("output_name", "docked")
+# --- Helper Functions ---
+
+def _decode_and_save(base64_data: str, suffix: str, directory: Path) -> Path:
+    """Decodes a base64 string and saves it to a temporary file."""
+    file_path = directory / f"input{suffix}"
+    file_path.write_bytes(base64.b64decode(base64_data))
+    return file_path
+
+def _encode_file(file_path: Path) -> str:
+    """Encodes a file to a base64 string."""
+    return base64.b64encode(file_path.read_bytes()).decode("utf-8")
+
+# --- Pydantic Models for API Requests ---
+
+class ProteinPrepRequest(BaseModel):
+    protein_b64: str = Field(..., description="Base64 encoded protein PDB file.")
+    preparator: Literal["PDBFixer", "Protoss", "Meeko"] = Field(
+        "PDBFixer", description="The preparation tool to use."
+    )
+    crystal_ligand_b64: Optional[str] = Field(
+        None, description="Base64 encoded crystal ligand SDF file (required for Meeko)."
+    )
+
+class LigandPrepRequest(BaseModel):
+    ligand_sdf_b64: str = Field(..., description="Base64 encoded ligand SDF file.")
+    protonation_method: Literal["scrubber", "cdp", "oe"] = Field(
+        "scrubber", description="Method for protonation."
+    )
+    enumerate_stereo: bool = Field(True, description="Enumerate stereoisomers.")
+    get_tautomer: bool = Field(True, description="Generate tautomers.")
+    tautomer_score_threshold: Optional[float] = Field(
+        None,
+        description="Score threshold for tautomer selection. If None, only the best is returned. If a value, all tautomers within that score difference from the best are returned."
+    )
+    generate_3d: bool = Field(True, description="Generate 3D coordinates.")
+    protonation_reference_smarts: Optional[List[str]] = Field(
+        None, description="A list of reference SMARTS/SMILES strings for validating protonation states."
+    )
+
+class DockingRequest_Gnina(BaseModel):
+    prepared_protein_content: str = Field(..., description="The raw string content of the prepared protein file (PDB or PDBQT format).")
+    prepared_ligand_content: str = Field(..., description="The raw string content of the prepared ligand file (SDF format).")
+    crystal_ligand_b64: str = Field(
+        ..., description="Base64 encoded crystal ligand SDF file for defining the binding box."
+    )
+    # Docking parameters
+    n_confs: int = Field(10, description="Number of conformations to generate per ligand.")
+    n_cpus: int = Field(4, description="Number of CPU cores to use for docking.")
+    mode: Literal["gnina_gpu", "smina_like"] = Field(
+        "gnina_gpu", description="Docking mode."
+    )
+
+class DockingRequest_AutodockGPU(BaseModel):
+    meeko_preparation: Dict[str, Any] = Field(
+        ..., 
+        description="Complete dictionary from Meeko protein preparation containing prepared_protein_content, box_pdb, box_txt, gpf_content, and dat_files"
+    )
+    prepared_ligand_content: str = Field(..., description="SDF content of prepared ligands")
+
+    # Core AutodockGPU parameters
+    n_runs: int = Field(100, description="Number of docking runs")
+    rmstol: float = Field(1.2, description="RMSD tolerance for clustering")
+
+    # Flexible parameter system
+    additional_params: Optional[Dict[str, Any]] = Field(
+        None, description="Additional AutodockGPU parameters (e.g., {'devnum': 1, 'autostop': 0})"
+    )
+
+class MinimizationRequest(BaseModel):
+    protein_content: str = Field(..., description="Raw PDB content of the protein structure.")
+    ligand_sdf_content: str = Field(..., description="Raw SDF content of a single ligand.")
+
+# --- API Endpoints ---
+
+@app.get("/health", tags=["Health"])
+async def health_check():
+    """
+    Health check endpoint to confirm the server is running.
+    """
+    return {"status": "ok"}
+
+@app.post("/prepare_protein", tags=["Preparation"])
+async def prepare_protein(request: ProteinPrepRequest):
+    """
+    Prepares a protein structure using the specified method.
+    Returns a consistent schema including the raw text content of the prepared protein.
+    """
+    preparator_pipelines = {
+        "PDBFixer": ProteinPreparation_PDBFixer(),
+        "Protoss": ProteinPreparation_Protoss(),
+        "Meeko": ProteinPreparation_Meeko(),
+    }
+    preparator = preparator_pipelines.get(request.preparator)
+    if not preparator:
+        raise HTTPException(status_code=400, detail="Invalid preparator selected.")
+
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        protein_path = _decode_and_save(request.protein_b64, ".pdb", temp_path)
         
-        if not protein_data:
-            return jsonify({"success": False, "message": "No protein data provided"}), 400
-        if not ligand_data:
-            return jsonify({"success": False, "message": "No ligand data provided"}), 400
-        if not crystal_data:
-            return jsonify({"success": False, "message": "No crystal data provided"}), 400
-        
-        with tempfile.TemporaryDirectory() as temp_dir:
-            temp_dir_path = Path(temp_dir)
-            
-            # Save protein to file
-            protein_path = temp_dir_path / "protein.pdb"
-            if protein_data.startswith("data:"):
-                # Handle data URL format
-                protein_data = protein_data.split(",")[1]
-            with open(protein_path, "wb") as f:
-                f.write(base64.b64decode(protein_data))
-            
-            # Save ligand to file or use SMILES
-            if is_smiles:
-                ligand_input = ligand_data  # Use SMILES string directly
-            else:
-                ligand_path = temp_dir_path / "ligand.sdf"
-                if ligand_data.startswith("data:"):
-                    ligand_data = ligand_data.split(",")[1]
-                with open(ligand_path, "wb") as f:
-                    f.write(base64.b64decode(ligand_data))
-                ligand_input = str(ligand_path)
-            
-            # Save the Crystal
-            crystal_sdf_path = temp_dir_path / "crystal.sdf"
-            if crystal_data.startswith("data:"):
-                crystal_data = crystal_data.split(",")[1]
-            with open(crystal_sdf_path, "wb") as f:
-                f.write(base64.b64decode(crystal_data))
+        prepared_protein_content = None
+        box_pdb = None
+        box_txt = None
+        gpf_content = None
+        dat_files = {}
+
+        try:
+            if request.preparator == "Meeko":
+                output_meeko_base = temp_path / "protein_prepared"
+                crystal_path = _decode_and_save(request.crystal_ligand_b64, ".sdf", temp_path) if request.crystal_ligand_b64 else None
                 
-            # Initialize Pymol_Docking
-            docking_class = Pymol_Docking(str(protein_path), ligand_input, str(crystal_sdf_path), is_smiles)
-            docked_path, protein_prep_path, docked_log = docking_class.run_smina_docking(dock_mode, output_name)
-            
-            if docked_path is None or protein_prep_path is None:
-                return jsonify({
-                    "success": False,
-                    "message": "Docking failed: most probably there is a problem in the kekulization of the ligand. Try again from the SMILES.",
-                    "log": "Critical: No docking results found, smina output file was empty"
-                }), 500
-            
-            # Encode results
-            with open(docked_path, "rb") as f:
-                docked_ligand_data = base64.b64encode(f.read()).decode("utf-8")
-            
-            with open(protein_prep_path, "rb") as f:
-                prepared_protein_data = base64.b64encode(f.read()).decode("utf-8")
-            
-            with open(docked_log, "rb") as f:
-                docked_log_content = base64.b64encode(f.read()).decode("utf-8")
-            
-            if minimization_bool:
-                protein_complex = docking_class.run_complex_minimization(protein_path, docked_path)
-                with open(protein_complex, "rb") as f:
-                    protein_complex_data = base64.b64encode(f.read()).decode("utf-8")
-                    
-                return jsonify({
-                    "success": True,
-                    "message": f"Docking completed successfully with mode: {dock_mode}",
-                    "log": docked_log_content,
-                    "docked_ligand": docked_ligand_data,
-                    "prepared_protein": prepared_protein_data,
-                    "minimized_complex": protein_complex_data
-                })
-                
-            else:
-                return jsonify({
-                    "success": True,
-                    "message": f"Docking completed successfully with mode: {dock_mode}",
-                    "log": docked_log_content,
-                    "docked_ligand": docked_ligand_data,
-                    "prepared_protein": prepared_protein_data,
-                })
-                
-    except Exception as e:
-        logger.error(f"Error during docking: {e}", exc_info=True)
-        return jsonify({"success": False, "message": f"Error: {str(e)}"}), 500
+                meeko_result = preparator(protein_path, output_meeko_base, crystal_path)
 
-@app.route('/minimize', methods=['POST'])
-def minimize():
-    try:
-        data = request.get_json()
-        
-        protein_data = data.get("protein")
-        ligand_data = data.get("ligand")
-        output_name = data.get("output_name", "minimized_complex")
-        
-        if not protein_data:
-            return jsonify({"success": False, "message": "No protein data provided"}), 400
-        
-        with tempfile.TemporaryDirectory() as temp_dir:
-            temp_dir_path = Path(temp_dir)
-            
-            # Protein
-            protein_path = temp_dir_path / "protein.pdb"
-            if protein_data.startswith("data:"):
-                protein_data = protein_data.split(",")[1]
-            with open(protein_path, "wb") as f:
-                f.write(base64.b64decode(protein_data))
-            
-            # Ligand (optional)
-            ligand_path = None
-            if ligand_data:
-                ligand_path = temp_dir_path / "ligand.sdf"
-                if ligand_data.startswith("data:"):
-                    ligand_data = ligand_data.split(",")[1]
-                with open(ligand_path, "wb") as f:
-                    f.write(base64.b64decode(ligand_data))
-            
-            complex_path = temp_dir_path / f"{output_name}.pdb"
-            outer_minimization(protein_path, ligand_path, complex_path)
-            
-            with open(complex_path, "rb") as f:
-                complex_data = base64.b64encode(f.read()).decode("utf-8")
+                pdbqt_path = None
+                if isinstance(meeko_result, dict):
+                    pdbqt_path = Path(meeko_result.get("pdbqt_path")) if meeko_result.get("pdbqt_path") else None
+                    box_pdb = meeko_result.get("box_pdb")
+                    box_txt = meeko_result.get("box_txt")
+                elif isinstance(meeko_result, Path):
+                    pdbqt_path = meeko_result
+
+                if not pdbqt_path or not pdbqt_path.exists():
+                    raise HTTPException(status_code=500, detail="Meeko preparation failed, no PDBQT file generated.")
+
+                prepared_protein_content = pdbqt_path.read_text()
+
+                if box_pdb is None:
+                    box_pdb_path = pdbqt_path.with_suffix('.box.pdb')
+                    if box_pdb_path.exists():
+                        box_pdb = box_pdb_path.read_text()
+                if box_txt is None:
+                    box_txt_path = pdbqt_path.with_suffix('.box.txt')
+                    if box_txt_path.exists():
+                        box_txt = box_txt_path.read_text()
                 
-            return jsonify({
-                "success": True,
-                "message": "Minimization completed successfully",
-                "minimized_complex": complex_data
-            })
-            
-    except Exception as e:
-        logger.error(f"Error during minimization: {e}", exc_info=True)
-        return jsonify({"success": False, "message": f"Error: {str(e)}"}), 500
+                # Read GPF content for AutodockGPU
+                gpf_path = pdbqt_path.with_suffix('.gpf')
+                if gpf_path.exists():
+                    gpf_content = gpf_path.read_text()
+                
+                # Read all .dat files in the directory
+                dat_files = {}
+                if gpf_path.exists():
+                    for dat_file in gpf_path.parent.glob("*.dat"):
+                        dat_files[dat_file.name] = dat_file.read_text()
 
-@app.route('/virtual_screen', methods=["POST"])
-def virtual_screen():
-    """Virtual‑screening endpoint: supports multi‑SMILES (dot‑separated) **or** a multi‑record SDF.
+            else:  # PDBFixer or Protoss
+                output_protein_path = temp_path / "protein_prepared.pdb"
+                preparator(protein_path, output_protein_path)
+                if not output_protein_path.exists() or output_protein_path.stat().st_size == 0:
+                    raise HTTPException(
+                        status_code=500, detail=f"{request.preparator} preparation failed, output file is empty."
+                    )
+                prepared_protein_content = output_protein_path.read_text()
 
-    Expected JSON keys – all base‑64 except *ligand* when using the SMILES/SDF‑filename mode:
-        protein   : base64‑encoded PDB string (mandatory)
-        ligand    : (str) either dot‑separated SMILES or an *.sdf file name present in the container pwd
-        crystal   : base64‑encoded SDF defining the binding‑site (mandatory)
-        is_smiles : bool flag – true when *ligand* is SMILES, false when it is an SDF file name
-        output_name : basename for generated files (summary CSV & pose SDFs)
+            return {
+                "prepared_protein_content": prepared_protein_content,
+                "box_pdb": box_pdb,
+                "box_txt": box_txt,
+                "gpf_content": gpf_content,
+                "dat_files": dat_files,
+            }
+
+        except Exception as e:
+            import traceback
+            raise HTTPException(status_code=500, detail=f"An error occurred during {request.preparator} preparation: {e}\n{traceback.format_exc()}")
+
+
+@app.post("/prepare_ligand", tags=["Preparation"])
+async def prepare_ligand(request: LigandPrepRequest):
+    """
+    Prepares a ligand from an SDF file.
     """
     try:
-        data = request.get_json()
+        # Convert the list of SMARTS to the dictionary format required by the preparator
+        ref_dict = {f"ref_{i}": smarts for i, smarts in enumerate(request.protonation_reference_smarts)} if request.protonation_reference_smarts else None
 
-        protein_data = data.get("protein")
-        ligand_raw = data.get("ligand")
-        crystal_data = data.get("crystal")
-        is_smiles = data.get("is_smiles", True)
-        output_name = data.get("output_name", "vs_run")
-
-        # Mandatory checks
-        if not protein_data:
-            return jsonify({"success": False, "message": "No protein data provided"}), 400
-        if not ligand_raw:
-            return jsonify({"success": False, "message": "No ligand data provided"}), 400
-        if not crystal_data:
-            return jsonify({"success": False, "message": "No crystal data provided"}), 400
-
+        preparator = LigandPreparator(
+            protonation_method=request.protonation_method,
+            enumerate_stereo=request.enumerate_stereo,
+            get_tautomer=request.get_tautomer,
+            tautomer_score_threshold=request.tautomer_score_threshold,
+            generate_3d=request.generate_3d,
+            protonation_reference=ref_dict
+        )
         with tempfile.TemporaryDirectory() as temp_dir:
-            temp_dir_path = Path(temp_dir)
+            temp_path = Path(temp_dir)
+            ligand_path = _decode_and_save(request.ligand_sdf_b64, ".sdf", temp_path)
+            
+            prepared_mols = preparator.prepare_from_sdf(ligand_path)
 
-            # --- protein ---
-            protein_path = temp_dir_path / "protein.pdb"
-            if protein_data.startswith("data:"):
-                protein_data = protein_data.split(",", 1)[1]
-            with open(protein_path, "wb") as fh:
-                fh.write(base64.b64decode(protein_data))
+            if not prepared_mols:
+                raise HTTPException(status_code=500, detail="Ligand preparation resulted in no molecules.")
 
-            # --- ligand ---
-            if is_smiles:
-                ligand_input = ligand_raw  # raw string of dot‑separated SMILES
-            else:
-                # treat as file name that is expected to exist in cwd (inside container)
-                candidate = Path(ligand_raw)
-                if not candidate.exists():
-                    return jsonify({"success": False, "message": f"SDF file '{ligand_raw}' not found in working directory"}), 400
-                ligand_input = ligand_raw  # pass as str path
-
-            # --- crystal ---
-            crystal_sdf_path = temp_dir_path / "crystal.sdf"
-            if crystal_data.startswith("data:"):
-                crystal_data = crystal_data.split(",", 1)[1]
-            with open(crystal_sdf_path, "wb") as fh:
-                fh.write(base64.b64decode(crystal_data))
-
-            # run VS
-            docking_class = Pymol_Docking(
-                str(protein_path), ligand_input, str(crystal_sdf_path), is_smiles=is_smiles, virtual_screening=True
-            )
-            res = docking_class.run_virtual_screen(output_name)
-
-            # encode outputs
-            def _encode(p: Path) -> str:
-                with open(p, "rb") as fh:
-                    return base64.b64encode(fh.read()).decode("utf-8")
-
-            encoded_ligands = [_encode(p) for p in res["docked_ligands"]]
-            encoded_logs = [_encode(p) for p in res["logs"]]
-            encoded_summary = _encode(res["summary"])
-            encoded_protein = _encode(res["prepared_protein"])
-
-            return jsonify({
-                "success": True,
-                "message": "Virtual screening completed successfully",
-                "docked_ligands": encoded_ligands,
-                "logs": encoded_logs,
-                "summary_csv": encoded_summary,
-                "prepared_protein": encoded_protein,
-            })
+            # Combine into a single multi-molecule SDF file
+            output_sdf_path = temp_path / "ligands_prepared.sdf"
+            dm.to_sdf(prepared_mols, output_sdf_path)
+            
+            prepared_ligand_content = output_sdf_path.read_text()
+            return {"prepared_ligand_content": prepared_ligand_content}
 
     except Exception as e:
-        logger.error(f"Error during virtual screening: {e}", exc_info=True)
-        return jsonify({"success": False, "message": f"Error: {str(e)}"}), 500
+        raise HTTPException(status_code=500, detail=f"An error occurred: {e}")
 
-if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5000, debug=True) 
+
+@app.post("/gnina_docking", tags=["Docking"])
+async def gnina_docking(request: DockingRequest_Gnina):
+    """
+    Runs the Gnina docking pipeline on an already-prepared protein and ligand.
+    """
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        
+        try:
+            # --- 1. Save inputs from request to temporary files ---
+
+            # The protein content can be PDB or PDBQT, save with a generic name and let Gnina handle it.
+            prepared_protein_path = temp_path / "protein.pdbqt"
+            prepared_protein_path.write_text(request.prepared_protein_content)
+
+            # Save prepared ligands
+            prepared_ligand_path = temp_path / "ligands.sdf"
+            prepared_ligand_path.write_text(request.prepared_ligand_content)
+
+            # Decode and save the crystal ligand needed for the autobox
+            crystal_ligand_path = _decode_and_save(request.crystal_ligand_b64, ".sdf", temp_path)
+
+            # --- 2. Parse Ligand molecules from SDF file ---
+            prepared_mols = dm.read_sdf(str(prepared_ligand_path), sanitize=True, remove_hs=False)
+            if not prepared_mols:
+                raise HTTPException(status_code=400, detail="Could not parse any molecules from the prepared_ligand_content.")
+
+            # --- 3. Run Docking ---
+            docker = Gnina_Docking(
+                n_confs=request.n_confs,
+                n_cpus=request.n_cpus,
+                mode=request.mode,
+            )
+            
+            docking_output_dir = temp_path / "docking_results"
+            docked_files = docker(
+                molecules=prepared_mols,
+                protein_pdb=prepared_protein_path,
+                crystal_ligand=crystal_ligand_path,
+                output_dir=docking_output_dir,
+            )
+
+            # --- 4. Read SDF Content and Return Results ---
+            docked_ligands_content = [file_path.read_text() for file_path in docked_files]
+            
+            return {
+                "message": "Docking completed successfully.",
+                "docked_ligands_sdf": docked_ligands_content,
+            }
+
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"An error occurred during docking pipeline: {e}")
+
+@app.post("/autodock_gpu_docking", tags=["Docking"])
+async def autodock_gpu_docking(request: DockingRequest_AutodockGPU):
+    """
+    Runs AutodockGPU docking on Meeko-prepared protein and ligands.
+    Requires protein to be prepared with Meeko (including GPF content).
+    """
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        
+        try:
+            # --- 1. Extract and save all files from Meeko preparation ---
+            meeko_prep = request.meeko_preparation
+            
+            # Save PDBQT file
+            pdbqt_path = temp_path / "protein.pdbqt"
+            pdbqt_path.write_text(meeko_prep["prepared_protein_content"])
+            
+            # Save GPF file
+            gpf_path = temp_path / "protein.gpf"
+            if meeko_prep.get("gpf_content"):
+                gpf_path.write_text(meeko_prep["gpf_content"])
+            
+            # Save box files if present
+            if meeko_prep.get("box_pdb"):
+                box_pdb_path = temp_path / "protein.box.pdb"
+                box_pdb_path.write_text(meeko_prep["box_pdb"])
+            
+            if meeko_prep.get("box_txt"):
+                box_txt_path = temp_path / "protein.box.txt"
+                box_txt_path.write_text(meeko_prep["box_txt"])
+            
+            # Save all .dat files with their original names
+            if meeko_prep.get("dat_files"):
+                for filename, content in meeko_prep["dat_files"].items():
+                    dat_path = temp_path / filename
+                    dat_path.write_text(content)
+            
+            # --- 2. Save prepared ligands and parse molecules ---
+            ligand_path = temp_path / "ligands.sdf"
+            ligand_path.write_text(request.prepared_ligand_content)
+            
+            prepared_mols = dm.read_sdf(str(ligand_path), sanitize=True, remove_hs=False)
+            if not prepared_mols:
+                raise HTTPException(status_code=400, detail="Could not parse any molecules from the prepared_ligand_content.")
+            
+            # --- 3. Create AutodockGPU instance with flexible parameters ---
+            docker_kwargs = request.additional_params or {}
+            docker = AutodockGPU_Docking(
+                n_runs=request.n_runs,
+                rmstol=request.rmstol,
+                **docker_kwargs
+            )
+            
+            # --- 4. Run AutodockGPU docking ---
+            docking_output_dir = temp_path / "docking_results"
+            docking_output_dir.mkdir(exist_ok=True)
+            
+            # Copy all necessary files to docking output directory for grid generation
+            docking_gpf_path = docking_output_dir / "protein.gpf"
+            docking_pdbqt_path = docking_output_dir / "protein.pdbqt"
+            
+            # Fix GPF content to use correct filenames (replace protein_meeko with protein)
+            fixed_gpf_content = meeko_prep["gpf_content"].replace("protein_meeko", "protein")
+            fixed_gpf_content = fixed_gpf_content.replace("protein_prepared", "protein")
+            
+            docking_gpf_path.write_text(fixed_gpf_content)
+            docking_pdbqt_path.write_text(meeko_prep["prepared_protein_content"])
+            
+            # Copy all .dat files to docking directory with their original names
+            if meeko_prep.get("dat_files"):
+                for filename, content in meeko_prep["dat_files"].items():
+                    docking_dat_path = docking_output_dir / filename
+                    docking_dat_path.write_text(content)
+            
+            # Update meeko_output to use docking directory paths
+            meeko_output = {
+                "gpf_path": str(docking_gpf_path),
+                "pdbqt_path": str(docking_pdbqt_path)
+            }
+            
+            docked_files = docker(
+                molecules=prepared_mols,
+                meeko_output=meeko_output,
+                output_dir=docking_output_dir
+            )
+            
+            # --- 5. Read SDF content and return results ---
+            docked_ligands_content = [file_path.read_text() for file_path in docked_files]
+            
+            return {
+                "message": "AutodockGPU docking completed successfully.",
+                "docked_ligands_sdf": docked_ligands_content,
+            }
+            
+        except Exception as e:
+            import traceback
+            raise HTTPException(status_code=500, detail=f"An error occurred during AutodockGPU docking: {e}\n{traceback.format_exc()}")
+
+@app.post("/minimize_complex", tags=["Minimization"])
+async def minimize_complex_endpoint(request: MinimizationRequest):
+    """
+    Minimize a protein-ligand complex using OpenMM.
+    Takes protein PDB content and ligand SDF content as strings.
+    """
+    with tempfile.TemporaryDirectory() as temp_dir:
+        temp_path = Path(temp_dir)
+        
+        try:
+            # Save protein content to temporary file
+            protein_path = temp_path / "protein.pdb"
+            protein_path.write_text(request.protein_content)
+            
+            # Parse ligand from SDF content using datamol
+            ligand_path = temp_path / "ligand.sdf"
+            ligand_path.write_text(request.ligand_sdf_content)
+            
+            ligand_mols = dm.read_sdf(str(ligand_path), sanitize=True)
+            if not ligand_mols:
+                raise HTTPException(status_code=400, detail="Could not parse ligand from SDF content.")
+            
+            # Take the first molecule if multiple are provided
+            ligand_mol = ligand_mols[0]
+            
+            # Call the minimize_complex function
+            result = minimize_complex(protein_path, ligand_mol)
+            
+            return {
+                "pdb_before": result["PDB_BEFORE"],
+                "pdb_after": result["PDB_AFTER"], 
+                "delta_energy": result["delta_energy"]
+            }
+            
+        except Exception as e:
+            import traceback
+            raise HTTPException(status_code=500, detail=f"An error occurred during minimization: {e}\n{traceback.format_exc()}")
+
+@app.get("/", include_in_schema=False)
+async def root():
+    return {"message": "Welcome to the PyMol Fitter API. See /docs for documentation."}
